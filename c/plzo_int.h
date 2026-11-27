@@ -56,4 +56,17 @@ int plzo_1y_1_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dl
    heap).  dst needs room for slen + slen/16 + 64 bytes in the worst case. */
 int plzo_1b_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk, int level);
 int plzo_1c_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk, int level);
+/* LZO1 / LZO1A / LZO1F compressors (plzo_1_c.c, plzo_1f_c.c). wrk is not
+   used (may be NULL); internal tables are allocated (at most 256 KiB).
+   lzo1, lzo1a, lzo1f_1 and lzo1f_999 are byte-exact with liblzo2 (lzo1f_1:
+   as called with zero-filled work memory); lzo1_99 and lzo1a_99 write valid
+   streams that are often, but not always, identical. dst needs room for
+   slen + slen/16 + 64 bytes in the worst case.
+   Return PLZO_OK or PLZO_E_OUT_OF_MEMORY. */
+int plzo_1_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk);
+int plzo_1a_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk);
+int plzo_1_99_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk);
+int plzo_1a_99_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk);
+int plzo_1f_1_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk);
+int plzo_1f_999_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk);
 #endif
