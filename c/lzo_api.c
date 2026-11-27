@@ -115,19 +115,48 @@ NYI(lzo1a_99_compress)
 int lzo1a_decompress(SRC, lzo_voidp w) { (void)w; return plzo_1a_decode(src, src_len, dst, dst_len, 0); }
 
 /* ---- LZO1B, LZO1C ---- */
-NYI(lzo1b_1_compress) NYI(lzo1b_2_compress) NYI(lzo1b_3_compress) NYI(lzo1b_4_compress)
-NYI(lzo1b_5_compress) NYI(lzo1b_6_compress) NYI(lzo1b_7_compress) NYI(lzo1b_8_compress)
-NYI(lzo1b_9_compress) NYI(lzo1b_99_compress) NYI(lzo1b_999_compress)
+int lzo1b_1_compress(SRC, lzo_voidp w) { return plzo_1b_compress(src, src_len, dst, dst_len, w, 1); }
+ int lzo1b_2_compress(SRC, lzo_voidp w) { return plzo_1b_compress(src, src_len, dst, dst_len, w, 2); }
+ int lzo1b_3_compress(SRC, lzo_voidp w) { return plzo_1b_compress(src, src_len, dst, dst_len, w, 3); }
+ int lzo1b_4_compress(SRC, lzo_voidp w) { return plzo_1b_compress(src, src_len, dst, dst_len, w, 4); }
+
+int lzo1b_5_compress(SRC, lzo_voidp w) { return plzo_1b_compress(src, src_len, dst, dst_len, w, 5); }
+ int lzo1b_6_compress(SRC, lzo_voidp w) { return plzo_1b_compress(src, src_len, dst, dst_len, w, 6); }
+ int lzo1b_7_compress(SRC, lzo_voidp w) { return plzo_1b_compress(src, src_len, dst, dst_len, w, 7); }
+ int lzo1b_8_compress(SRC, lzo_voidp w) { return plzo_1b_compress(src, src_len, dst, dst_len, w, 8); }
+
+int lzo1b_9_compress(SRC, lzo_voidp w) { return plzo_1b_compress(src, src_len, dst, dst_len, w, 9); }
+ int lzo1b_99_compress(SRC, lzo_voidp w) { return plzo_1b_compress(src, src_len, dst, dst_len, w, 99); }
+ int lzo1b_999_compress(SRC, lzo_voidp w) { return plzo_1b_compress(src, src_len, dst, dst_len, w, 999); }
+
 int lzo1b_compress(SRC, lzo_voidp w, int lv)
-{ (void)src; (void)src_len; (void)dst; (void)dst_len; (void)w; (void)lv; return LZO_E_NOT_YET_IMPLEMENTED; }
+{
+    if (lv == -1) lv = 1;
+    if (lv < 1 || lv > 9) return LZO_E_ERROR;
+    return plzo_1b_compress(src, src_len, dst, dst_len, w, lv);
+}
 int lzo1b_decompress(SRC, lzo_voidp w)      { (void)w; return plzo_1b_decode(src, src_len, dst, dst_len, 0); }
 int lzo1b_decompress_safe(SRC, lzo_voidp w) { (void)w; return plzo_1b_decode(src, src_len, dst, dst_len, 1); }
-NYI(lzo1c_1_compress) NYI(lzo1c_2_compress) NYI(lzo1c_3_compress) NYI(lzo1c_4_compress)
-NYI(lzo1c_5_compress) NYI(lzo1c_6_compress) NYI(lzo1c_7_compress) NYI(lzo1c_8_compress)
-NYI(lzo1c_9_compress) NYI(lzo1c_99_compress)
+int lzo1c_1_compress(SRC, lzo_voidp w) { return plzo_1c_compress(src, src_len, dst, dst_len, w, 1); }
+ int lzo1c_2_compress(SRC, lzo_voidp w) { return plzo_1c_compress(src, src_len, dst, dst_len, w, 2); }
+ int lzo1c_3_compress(SRC, lzo_voidp w) { return plzo_1c_compress(src, src_len, dst, dst_len, w, 3); }
+ int lzo1c_4_compress(SRC, lzo_voidp w) { return plzo_1c_compress(src, src_len, dst, dst_len, w, 4); }
+
+int lzo1c_5_compress(SRC, lzo_voidp w) { return plzo_1c_compress(src, src_len, dst, dst_len, w, 5); }
+ int lzo1c_6_compress(SRC, lzo_voidp w) { return plzo_1c_compress(src, src_len, dst, dst_len, w, 6); }
+ int lzo1c_7_compress(SRC, lzo_voidp w) { return plzo_1c_compress(src, src_len, dst, dst_len, w, 7); }
+ int lzo1c_8_compress(SRC, lzo_voidp w) { return plzo_1c_compress(src, src_len, dst, dst_len, w, 8); }
+
+int lzo1c_9_compress(SRC, lzo_voidp w) { return plzo_1c_compress(src, src_len, dst, dst_len, w, 9); }
+ int lzo1c_99_compress(SRC, lzo_voidp w) { return plzo_1c_compress(src, src_len, dst, dst_len, w, 99); }
+
 int lzo1c_999_compress(SRC, lzo_voidp w) { (void)w; return plzo_1c_999_compress(src, src_len, dst, dst_len); }
 int lzo1c_compress(SRC, lzo_voidp w, int lv)
-{ (void)src; (void)src_len; (void)dst; (void)dst_len; (void)w; (void)lv; return LZO_E_NOT_YET_IMPLEMENTED; }
+{
+    if (lv == -1) lv = 1;
+    if (lv < 1 || lv > 9) return LZO_E_ERROR;
+    return plzo_1c_compress(src, src_len, dst, dst_len, w, lv);
+}
 int lzo1c_decompress(SRC, lzo_voidp w)      { (void)w; return plzo_1c_decode(src, src_len, dst, dst_len, 0); }
 int lzo1c_decompress_safe(SRC, lzo_voidp w) { (void)w; return plzo_1c_decode(src, src_len, dst, dst_len, 1); }
 

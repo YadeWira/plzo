@@ -50,4 +50,10 @@ uint32_t plzo_adler32(uint32_t adler, const uint8_t *buf, size_t len);
 uint32_t plzo_crc32(uint32_t crc, const uint8_t *buf, size_t len);
 const uint32_t *plzo_crc32_table(void);
 int plzo_1y_1_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk);
+/* LZO1B / LZO1C compressors, byte-exact with lzo1b_N / lzo1c_N_compress
+   (plzo_1bc_c.c).  level: 1..9, 99 (both) and 999 (1B only).  wrk: optional
+   work memory (at most 131072 bytes are used for levels 1..9; NULL = stack or
+   heap).  dst needs room for slen + slen/16 + 64 bytes in the worst case. */
+int plzo_1b_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk, int level);
+int plzo_1c_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk, int level);
 #endif
