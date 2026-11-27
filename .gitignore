@@ -1,0 +1,7 @@
+credenciales.md
+handoff.md
+*.o
+*.so
+*.ppu
+/build/
+fail_*.bin
