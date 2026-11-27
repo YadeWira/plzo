@@ -17,17 +17,21 @@ in [doc/PROVENANCE.md](doc/PROVENANCE.md).
 
 ## What is done
 
-| Part | Status (against liblzo 2.10, x86-64) |
+| Part | Status (against liblzo 2.10 / lzop 1.04, x86-64) |
 |---|---|
-| Decoders, all 9 formats, C | same return code, same bytes, also on damaged and truncated streams (10^5–10^6 fuzz cases each) |
-| `lzo1x_1`, `_1_11`, `_1_12`, `_1_15`, `lzo1y_1` | byte-identical: 438/438 corpus files, 60 000 fuzz inputs |
-| `lzo1x_999_compress_level` 1–4 | byte-identical: 438/438 corpus files |
-| `lzo1x_999_compress_level` 5–9 (`lzo1x_999_compress` = 8) | 64–84 % of files identical, the rest valid but different |
-| `lzo1c_999`, `lzo2a_999` | byte-identical: 375/375 files + fuzz |
+| Decoders, all 9 formats (C and Pascal) | same return code, same bytes, also on damaged and truncated streams (10^5–10^6 fuzz cases each) |
+| `lzo1x_1`, `_1_11`, `_1_12`, `_1_15`, `lzo1y_1`, `lzo1`, `lzo1a`, `lzo1f_1`, `lzo1f_999`, `lzo1c_999`, `lzo2a_999`, `lzo1b_999`, `lzo1b`/`lzo1c` levels 1–5 and 7, `lzo1x_optimize` | byte-identical on the whole corpus and on fuzz inputs |
+| `lzo1x_999` / `lzo1y_999` levels 1–4 | byte-identical: 438/438 corpus files |
+| `lzo1x_999` / `lzo1y_999` levels 5–9 (`lzo1x_999_compress` = 8) | 64–84 % of files identical, the rest valid but different |
+| `lzo1b`/`lzo1c` levels 6, 8, 9, 99; `lzo1_99`, `lzo1a_99` | valid streams, mostly different bytes |
+| `lzo1z_999` | not yet (decoding works) |
+| `.lzo` files (lzop container) | read everything lzop writes; byte-identical files for `-1` … `-6` |
 | LZO1X decoder, x86-64 assembly | identical results; ~1.4x the speed of liblzo's decoder |
-| FreePascal: LZO1X/1Y/1Z decoders, `lzo1x_1*`, `lzo1y_1` | byte-identical to liblzo |
-| LZO 2.10 C API (`lzo/lzo1x.h`, …) and `liblzo2.so.2` drop-in | done for the parts above; the others return `LZO_E_NOT_YET_IMPLEMENTED` |
-| Other compressors, lzop `.lzo` files, CLI, 7-Zip and zpaq-std plugins | in progress |
+| FreePascal port of everything above | identical to the C library on corpus and fuzz |
+| LZO 2.10 C API (`lzo/lzo1x.h`, …) and `liblzo2.so.2` drop-in | every function; `lzo1z_999` returns `LZO_E_NOT_YET_IMPLEMENTED` |
+| `plzo` command (lzop-compatible `a`/`x`/`t`/`l`, `bench`, `selftest`) | done |
+| Platforms | CI on Linux x64/x86/arm64, macOS arm64, Windows x64/x86; also run on Windows 10 and XP. Same output everywhere (selftest digest) |
+| 7-Zip and zpaq-std plugins | not yet |
 
 The corpus is 438 files (up to 200 KB each) taken from all 11 categories of a
 93 GB format-sample collection: text, images, audio, video, executables,
@@ -71,10 +75,20 @@ Lzo1x1Compress(src, n, dst, dlen, wrk);          // = lzo1x_1_compress
 Lzo1xDecode(lvX, src, n, dst, dlen);             // = lzo1x_decompress_safe
 ```
 
+## Command line
+
+```sh
+plzo a file          # -> file.lzo, the same file lzop -3 writes
+plzo x file.lzo      # -> file
+plzo t file.lzo      # test
+plzo bench file      # every LZO method: ratio and speed
+```
+
 ## Building
 
 ```sh
 make                          # C library, Linux/macOS/MinGW
+make cli                      # build/plzo (FreePascal)
 fpc -Fupas tests/pas_test1x.pas
 python3 tests/test_compat.py  # needs the system liblzo2 as the reference
 ```
