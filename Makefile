@@ -1,0 +1,35 @@
+# plzo - build the C library (static, shared, and a liblzo2-compatible shared object)
+CC      ?= cc
+CFLAGS  ?= -O2
+CFLAGS  += -std=c99 -Wall -Wextra -fPIC -Ic
+BUILD   := build
+
+LIBSRC := c/plzo_1x_d.c c/plzo_1bcf_d.c c/plzo_1b_d.c c/plzo_1c_d.c c/plzo_1f_d.c \
+          c/plzo_1_d.c c/plzo_2a_d.c \
+          c/plzo_1x_c1.c c/plzo_1x_999.c c/plzo_1c_999.c c/plzo_2a_999.c \
+          c/plzo_check.c c/lzo_api.c
+LIBSRC := $(filter-out c/plzo_1bcf_d.c,$(LIBSRC))
+OBJ    := $(LIBSRC:c/%.c=$(BUILD)/%.o)
+
+all: $(BUILD)/libplzo.a $(BUILD)/libplzo.so $(BUILD)/liblzo2.so.2
+
+$(BUILD)/%.o: c/%.c c/plzo_int.h $(wildcard c/*.inc) | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD):
+	mkdir -p $(BUILD)
+
+$(BUILD)/libplzo.a: $(OBJ)
+	ar rcs $@ $^
+
+$(BUILD)/libplzo.so: $(OBJ)
+	$(CC) -shared -Wl,-soname,libplzo.so.0 -o $@ $^
+
+# drop-in replacement for the system LZO library (same symbols, same soname)
+$(BUILD)/liblzo2.so.2: $(OBJ)
+	$(CC) -shared -Wl,-soname,liblzo2.so.2 -o $@ $^
+
+clean:
+	rm -rf $(BUILD)
+
+.PHONY: all clean

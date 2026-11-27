@@ -45,4 +45,9 @@ int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, si
    dst needs room for slen + slen/8 + 64 bytes in the worst case. */
 int plzo_1c_999_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen);
 int plzo_2a_999_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen);
+/* checksums (plzo_check.c) */
+uint32_t plzo_adler32(uint32_t adler, const uint8_t *buf, size_t len);
+uint32_t plzo_crc32(uint32_t crc, const uint8_t *buf, size_t len);
+const uint32_t *plzo_crc32_table(void);
+int plzo_1y_1_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk);
 #endif

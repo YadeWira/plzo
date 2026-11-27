@@ -31,6 +31,7 @@ static size_t do_block(const uint8_t *in, size_t in_len, uint8_t **pop, const ui
     const uint8_t *ip = in, *ii = in;
     const uint8_t *const in_end = in + in_len, *const ip_end = in + in_len - 20;
     uint8_t *op = *pop;
+    (void)out;
     const unsigned shift = 32 - dbits; const uint32_t mask = (1u << dbits) - 1;
 
     ip += ti < 4 ? 4 - ti : 0;
