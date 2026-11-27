@@ -220,7 +220,7 @@ int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, si
         SEARCH(p, plzo_999_REG && cut_next ? lv.max_chain / 4 : lv.max_chain); (void)prev_mlen; (void)cur_chain;
         cut_next = 0;
         L = mL[p]; off = mO[p];
-        if (!codable(L, off, lits)) { if (plzo_999_REG == 2 && lv.try_lazy && L >= lv.good_length) cut_next = 1; p++; lits++; prev_mlen = 0; continue; }
+        if (!codable(L, off, lits) || (L == 2 && op == dst)) { if (plzo_999_REG == 2 && lv.try_lazy && L >= lv.good_length) cut_next = 1; p++; lits++; prev_mlen = 0; continue; }
         for (size_t ahead = 1; ahead <= lv.try_lazy && L < lv.max_lazy; ahead++) {
             size_t L1, off1; long gain;
             if (p + ahead >= slen) break;
@@ -235,7 +235,7 @@ int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, si
             if (gain < 0) gain = 0;
             if ((long)L1 >= (long)L + gain) { lazy = ahead; break; }
         }
-        if (lazy >= 2 && codable(lazy, off, lits) && clen(lazy, off, lits) <= lazy) L = lazy;
+        if (lazy >= 2 && codable(lazy, off, lits) && !(lazy == 2 && op == dst) && clen(lazy, off, lits) <= lazy) L = lazy;
         else if (lazy) { p += lazy; lits += lazy; prev_mlen = 0; continue; }
         if (lits) op = emit_lits(op, dst, src + p - lits, lits);
         op = emit_match(op, L, off, lits);
