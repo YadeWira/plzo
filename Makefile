@@ -53,3 +53,11 @@ clean:
 	rm -rf $(BUILD)
 
 .PHONY: all clean
+
+# command-line tool (FreePascal)
+FPC ?= fpc
+cli: | $(BUILD)
+	mkdir -p $(BUILD)/fpc
+	$(FPC) -O3 -FU$(BUILD)/fpc -Fupas -o$(BUILD)/plzo src/plzo_cli.pas
+
+.PHONY: cli
