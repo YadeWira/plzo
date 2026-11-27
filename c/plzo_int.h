@@ -24,4 +24,12 @@ int plzo_1y_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen,
                    const uint8_t *dict, size_t dictlen, int safe);
 int plzo_1z_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen,
                    const uint8_t *dict, size_t dictlen, int safe);
+/* LZO1B / LZO1C / LZO1F (no dictionary support). */
+int plzo_1b_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int safe);
+int plzo_1c_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int safe);
+int plzo_1f_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int safe);
+/* LZO1, LZO1A, LZO2A (no dictionary; always bounds-checked) */
+int plzo_1_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int safe);
+int plzo_1a_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int safe);
+int plzo_2a_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int safe);
 #endif
