@@ -24,7 +24,7 @@ jobs:
       - name: cli (FreePascal)
         if: matrix.name == 'linux-x64' || matrix.name == 'linux-arm64'
         run: |
-          sudo apt-get install -y fpc
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends fp-compiler fp-units-rtl
           make cli
           ./build/plzo selftest -q | tail -1
           ./build/plzo selftest -q | grep -q "0 failures, digest FCDF3D01"
