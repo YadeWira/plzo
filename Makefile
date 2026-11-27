@@ -61,3 +61,32 @@ cli: | $(BUILD)
 	$(FPC) -O3 -FU$(BUILD)/fpc -Fupas -o$(BUILD)/plzo src/plzo_cli.pas
 
 .PHONY: cli
+
+# 7-Zip codec plugin (c/plzo7z.c): the whole library plus 7-Zip's exports,
+# for the Codecs folder next to 7-Zip. Windows builds: make 7z-win
+ifneq ($(findstring mingw,$(ARCH)),)
+PLUG7Z      := $(BUILD)/plzo7z.dll
+PLUG7Z_LIBS := -static-libgcc -loleaut32 -Wl,--kill-at -Wl,--export-all-symbols
+else
+PLUG7Z      := $(BUILD)/plzo7z.so
+PLUG7Z_LIBS :=
+endif
+7z: $(PLUG7Z)
+$(PLUG7Z): $(OBJ) $(BUILD)/plzo7z.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -shared -o $@ $^ $(PLUG7Z_LIBS)
+7z-win:
+	$(MAKE) 7z BUILD=build/win64 CC=x86_64-w64-mingw32-gcc
+	$(MAKE) 7z BUILD=build/win32 CC=i686-w64-mingw32-gcc
+
+
+# the plugin driven as 7-Zip drives it: round trips and damaged streams, under
+# the sanitizers with the C decoder, and as built (x86-64: the assembly one)
+SAN := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
+TEST7Z_FILES ?= README.md c/plzo_1x_999.c asm/plzo_1x_d_x64.S doc/PROVENANCE.md
+test-7z: $(OBJ) $(BUILD)/plzo7z.o
+	$(CC) -std=c99 $(SAN) -Ic tests/test_7z.c c/plzo7z.c $(LIBSRC) -o $(BUILD)/test_7z_san
+	$(CC) $(CFLAGS) tests/test_7z.c $(OBJ) $(BUILD)/plzo7z.o -o $(BUILD)/test_7z
+	$(BUILD)/test_7z_san -fuzz 2000 $(TEST7Z_FILES)
+	$(BUILD)/test_7z -fuzz 2000 $(TEST7Z_FILES)
+
+.PHONY: 7z 7z-win test-7z

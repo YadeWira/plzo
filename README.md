@@ -31,7 +31,8 @@ in [doc/PROVENANCE.md](doc/PROVENANCE.md).
 | LZO 2.10 C API (`lzo/lzo1x.h`, …) and `liblzo2.so.2` drop-in | every function; `lzo1z_999` returns `LZO_E_NOT_YET_IMPLEMENTED` |
 | `plzo` command (lzop-compatible `a`/`x`/`t`/`l`, `bench`, `selftest`) | done |
 | Platforms | CI on Linux x64/x86/arm64, macOS arm64, Windows x64/x86; also run on Windows 10 and XP. Same output everywhere (selftest digest) |
-| 7-Zip and zpaq-std plugins | not yet |
+| 7-Zip plugin (`LZO1X`, experimental ID `03 7F 70`) | Linux, Windows x64/x86; round trips in 7-Zip 25.01, damaged archives fail cleanly |
+| zpaq-std `-ma` codec (`-mae:plzo:lzo1x`), with a ZPAQL decoder | extracted by zpaq-std and by zpaq 7.15; zpaq-std's `codec_check` passes |
 
 The corpus is 438 files (up to 200 KB each) taken from all 11 categories of a
 93 GB format-sample collection: text, images, audio, video, executables,
@@ -84,11 +85,31 @@ plzo t file.lzo      # test
 plzo bench file      # every LZO method: ratio and speed
 ```
 
+## In 7-Zip and zpaq-std
+
+**7-Zip**: `make 7z` builds `build/plzo7z.so` (`make 7z-win`: the Windows
+DLLs), the library and a 7-Zip codec plugin in one file. In the `Codecs`
+folder next to 7-Zip:
+
+```sh
+7z a -m0=LZO1X -mx=1 out.7z files/     # -mx 1..6: LZO1X-1, 7..9: LZO1X-999
+```
+
+The method ID is experimental, and so is the format inside the archive
+([doc/FORMAT-7Z.md](doc/FORMAT-7Z.md)).
+
+**zpaq-std**: `plugins/zpaqstd/build.sh` builds `build/zpaqstd/plzo.so`, a
+`-ma` codec; in zpaq-std's `codecs` folder,
+`zpaq-std a out.zpaq files -mae:plzo:lzo1x:5`. Each block carries a ZPAQL
+decoder, so any zpaq extracts it ([plugins/zpaqstd](plugins/zpaqstd/README.md)).
+
 ## Building
 
 ```sh
 make                          # C library, Linux/macOS/MinGW
 make cli                      # build/plzo (FreePascal)
+make 7z                       # build/plzo7z.so, the 7-Zip plugin (make test-7z: its tests)
+plugins/zpaqstd/build.sh      # build/zpaqstd/plzo.so, the zpaq-std codec
 fpc -Fupas tests/pas_test1x.pas
 python3 tests/test_compat.py  # needs the system liblzo2 as the reference
 ```
