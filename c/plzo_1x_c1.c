@@ -26,7 +26,7 @@ static uint8_t *put_lits(uint8_t *op, const uint8_t *out, const uint8_t *ii, siz
 /* compress one block; ti = literals pending from previous block (they
    precede `in`). Returns number of literals left pending at the end. */
 static size_t do_block(const uint8_t *in, size_t in_len, uint8_t **pop, const uint8_t *out,
-                       size_t ti, uint16_t *dict, unsigned dbits)
+                       size_t ti, uint16_t *dict, unsigned dbits, int y)
 {
     const uint8_t *ip = in, *ii = in;
     const uint8_t *const in_end = in + in_len, *const ip_end = in + in_len - 20;
@@ -63,7 +63,11 @@ static size_t do_block(const uint8_t *in, size_t in_len, uint8_t **pop, const ui
         }
         m_off = (size_t)(ip - m_pos);
         ip += m_len; ii = ip;
-        if (m_len <= 8 && m_off <= 0x0800) {
+        if (y && m_len <= 14 && m_off <= 0x0400) {           /* LZO1Y M2 */
+            m_off -= 1;
+            *op++ = (uint8_t)(((m_len + 1) << 4) | ((m_off & 3) << 2));
+            *op++ = (uint8_t)(m_off >> 2);
+        } else if (!y && m_len <= 8 && m_off <= 0x0800) {
             m_off -= 1;
             *op++ = (uint8_t)(((m_len - 1) << 5) | ((m_off & 7) << 2));
             *op++ = (uint8_t)(m_off >> 3);
@@ -95,8 +99,8 @@ static size_t do_block(const uint8_t *in, size_t in_len, uint8_t **pop, const ui
 /* hbits: number of significant hash bits. Observed: lzo1x_1 = 14,
    lzo1x_1_11 = 11, lzo1x_1_12 = 12, lzo1x_1_15 = 13 (sic: the "15" level
    only distinguishes 13 bits of the hash). */
-int plzo_1x_1_compress_bits(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen,
-                            void *wrk, unsigned dbits)
+static int c1(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen,
+              void *wrk, unsigned dbits, int y)
 {
     const uint8_t *ip = src;
     uint8_t *op = dst;
@@ -108,7 +112,7 @@ int plzo_1x_1_compress_bits(const uint8_t *src, size_t slen, uint8_t *dst, size_
         /* observed: no block is searched unless pending + block >= 32 */
         if (((t + ll) >> 5) == 0) break;
         memset(dict, 0, ((size_t)1 << dbits) * sizeof *dict);
-        t = do_block(ip, ll, &op, dst, t, dict, dbits);
+        t = do_block(ip, ll, &op, dst, t, dict, dbits, y);
         ip += ll; l -= ll;
     }
     t += l;
@@ -116,4 +120,16 @@ int plzo_1x_1_compress_bits(const uint8_t *src, size_t slen, uint8_t *dst, size_
     *op++ = 16 | 1; *op++ = 0; *op++ = 0;
     *dlen = (size_t)(op - dst);
     return PLZO_OK;
+}
+
+int plzo_1x_1_compress_bits(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen,
+                            void *wrk, unsigned dbits)
+{
+    return c1(src, slen, dst, dlen, wrk, dbits, 0);
+}
+
+/* LZO1Y-1: same parser as LZO1X-1, LZO1Y match codes */
+int plzo_1y_1_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk)
+{
+    return c1(src, slen, dst, dlen, wrk, 14, 1);
 }
