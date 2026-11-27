@@ -18,7 +18,9 @@ tests = [('lzo1x_1_compress', None, 'lzo1x_decompress_safe'), ('lzo1x_1_11_compr
          ('lzo1x_999_compress', None, 'lzo1x_decompress_safe')] + \
         [('lzo1x_999_compress_level', l, 'lzo1x_decompress_safe') for l in range(1, 10)] + \
         [('lzo1c_999_compress', None, 'lzo1c_decompress_safe'), ('lzo2a_999_compress', None, 'lzo2a_decompress_safe'),
-         ('lzo1y_1_compress', None, 'lzo1y_decompress_safe')]
+         ('lzo1y_1_compress', None, 'lzo1y_decompress_safe'), ('lzo1y_999_compress', None, 'lzo1y_decompress_safe'),
+         ('lzo1_compress', None, 'lzo1_decompress'), ('lzo1a_compress', None, 'lzo1a_decompress'), ('lzo1f_1_compress', None, 'lzo1f_decompress_safe'), ('lzo1f_999_compress', None, 'lzo1f_decompress_safe'),
+         ('lzo1b_1_compress', None, 'lzo1b_decompress_safe'), ('lzo1b_999_compress', None, 'lzo1b_decompress_safe'), ('lzo1c_5_compress', None, 'lzo1c_decompress_safe')]
 for fn, lv, dfn in tests:
     same = cross = 0
     for f in files:

@@ -5,6 +5,12 @@
 #include <stdlib.h>
 #include "plzo_int.h"
 
+#if defined(_MSC_VER)
+#  define PLZO_TLS __declspec(thread)
+#else
+#  define PLZO_TLS __thread
+#endif
+
 #define MAX_OFF  0xbfff
 #define MAX_LEN  2048
 #define WBITS    16
@@ -74,7 +80,7 @@ static inline size_t mlen(const uint8_t *a, const uint8_t *b, size_t lim)
 #define BOFF_MAX 34
 /* longest match at p (smallest offset among longest); positions < p must be inserted.
    bo[len] receives the smallest offset seen that reaches len (2..BOFF_MAX), 0 if none. */
-static unsigned cur_dg, in_look;
+static PLZO_TLS unsigned cur_dg, in_look;
 static size_t mf_find(mf_t *m, size_t p, unsigned max_chain, size_t *off_out, size_t *bo)
 {
     const uint8_t *in = m->in, *cur = in + p;
@@ -114,19 +120,25 @@ static size_t mf_find(mf_t *m, size_t p, unsigned max_chain, size_t *off_out, si
     return best;
 }
 
+/* format parameters: LZO1X (default) or LZO1Y */
+static PLZO_TLS int vy;
+#define M2_LEN (vy ? 14u : 8u)
+#define M2_OFF (vy ? 1024u : 2048u)
+#define M1L_OFF (M2_OFF + 1024u)
+
 static int codable(size_t L, size_t off, size_t lits)
 {
     if (L < 2) return 0;
     if (L == 2) return lits >= 1 && lits <= 3 && off <= 1024;
-    if (L == 3 && off > 3072 && lits >= 4) return 0;
+    if (L == 3 && off > M1L_OFF && lits >= 4) return 0;
     return 1;
 }
 static size_t extlen(size_t L, size_t lim) { return L <= lim ? 1 : 2 + (L - lim - 1) / 255; }
 static size_t clen(size_t L, size_t off, size_t lits)
 {
     if (L == 2) return 2;
-    if (L <= 8 && off <= 2048) return 2;
-    if (L == 3 && lits >= 4 && off <= 3072) return 2;
+    if (L <= M2_LEN && off <= M2_OFF) return 2;
+    if (L == 3 && lits >= 4 && off <= M1L_OFF) return 2;
     if (off <= 16384) return 2 + extlen(L - 2, 31);
     return 2 + extlen(L - 2, 7);
 }
@@ -157,11 +169,12 @@ static uint8_t *emit_match(uint8_t *op, size_t L, size_t off, size_t lits)
     if (L == 2) {
         off -= 1;
         *op++ = (uint8_t)((off & 3) << 2); *op++ = (uint8_t)(off >> 2);
-    } else if (L <= 8 && off <= 2048) {
+    } else if (L <= M2_LEN && off <= M2_OFF) {
         off -= 1;
-        *op++ = (uint8_t)(((L - 1) << 5) | ((off & 7) << 2)); *op++ = (uint8_t)(off >> 3);
-    } else if (L == 3 && lits >= 4 && off <= 3072) {
-        off -= 1 + 2048;
+        if (vy) { *op++ = (uint8_t)(((L + 1) << 4) | ((off & 3) << 2)); *op++ = (uint8_t)(off >> 2); }
+        else { *op++ = (uint8_t)(((L - 1) << 5) | ((off & 7) << 2)); *op++ = (uint8_t)(off >> 3); }
+    } else if (L == 3 && lits >= 4 && off <= M1L_OFF) {
+        off -= 1 + M2_OFF;
         *op++ = (uint8_t)((off & 3) << 2); *op++ = (uint8_t)(off >> 2);
     } else if (off <= 16384) {
         off -= 1;
@@ -178,7 +191,7 @@ static uint8_t *emit_match(uint8_t *op, size_t L, size_t off, size_t lits)
     return op;
 }
 
-int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level)
+static int c999(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level)
 {
     lvl_t lv;
     mf_t m;
@@ -211,7 +224,7 @@ int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, si
         last_len = mL[s_];                                                                  \
         if (lv.better && mL[s_] >= 10 && mL[s_] <= BOFF_MAX && mO[s_] > 16384 && bo[mL[s_] - 1] && bo[mL[s_] - 1] <= 16384) { \
             mL[s_]--; mO[s_] = bo[mL[s_]]; }                                                \
-        if (lv.better && mL[s_] >= 4 && mL[s_] <= 9 && mO[s_] > 2048 && bo[mL[s_] - 1] && bo[mL[s_] - 1] <= 2048) { \
+        if (lv.better && mL[s_] >= 4 && mL[s_] <= M2_LEN + 1 && mO[s_] > M2_OFF && bo[mL[s_] - 1] && bo[mL[s_] - 1] <= M2_OFF) { \
             mL[s_]--; mO[s_] = bo[mL[s_]]; }                                                \
     } } while (0)
 
@@ -258,4 +271,16 @@ void plzo_999_set_level(int level, unsigned try_lazy, unsigned max_lazy, unsigne
 {
     plzo_999_levels[level].try_lazy = try_lazy; plzo_999_levels[level].max_lazy = max_lazy;
     plzo_999_levels[level].good_length = good; plzo_999_levels[level].max_chain = chain;
+}
+
+int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level)
+{
+    vy = 0;
+    return c999(src, slen, dst, dlen, level);
+}
+
+int plzo_1y_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level)
+{
+    vy = 1;
+    return c999(src, slen, dst, dlen, level);
 }

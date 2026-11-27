@@ -40,6 +40,7 @@ int plzo_1x_optimize(uint8_t *c, size_t clen, const uint8_t *orig, size_t olen);
 int plzo_1x_1_compress_bits(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen,
                             void *wrk, unsigned dbits);
 int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level);
+int plzo_1y_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level);
 /* byte-exact equivalents of lzo1c_999_compress / lzo2a_999_compress
    (no work memory argument; return PLZO_OK or PLZO_E_OUT_OF_MEMORY).
    dst needs room for slen + slen/8 + 64 bytes in the worst case. */

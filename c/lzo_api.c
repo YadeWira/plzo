@@ -83,11 +83,16 @@ int lzo1x_optimize(lzo_bytep src, lzo_uint src_len, lzo_bytep dst, lzo_uintp dst
 
 /* ---- LZO1Y ---- */
 int lzo1y_1_compress(SRC, lzo_voidp w) { return plzo_1y_1_compress(src, src_len, dst, dst_len, w); }
-NYI(lzo1y_999_compress)
+int lzo1y_999_compress_level(SRC, lzo_voidp w, const lzo_bytep dict, lzo_uint dict_len, lzo_callback_p cb, int lv)
+{
+    (void)w; (void)cb;
+    if (dict && dict_len) return LZO_E_NOT_YET_IMPLEMENTED;
+    return plzo_1y_999_compress_level(src, src_len, dst, dst_len, lv);
+}
 int lzo1y_999_compress_dict(SRC, lzo_voidp w, const lzo_bytep d, lzo_uint dl)
-{ (void)d; (void)dl; return lzo1y_999_compress(src, src_len, dst, dst_len, w); }
-int lzo1y_999_compress_level(SRC, lzo_voidp w, const lzo_bytep d, lzo_uint dl, lzo_callback_p cb, int lv)
-{ (void)d; (void)dl; (void)cb; (void)lv; return lzo1y_999_compress(src, src_len, dst, dst_len, w); }
+{ return lzo1y_999_compress_level(src, src_len, dst, dst_len, w, d, dl, NULL, 8); }
+int lzo1y_999_compress(SRC, lzo_voidp w)
+{ return lzo1y_999_compress_level(src, src_len, dst, dst_len, w, NULL, 0, NULL, 8); }
 int lzo1y_decompress(SRC, lzo_voidp w)      { (void)w; return plzo_1y_decode(src, src_len, dst, dst_len, NULL, 0, 0); }
 int lzo1y_decompress_safe(SRC, lzo_voidp w) { (void)w; return plzo_1y_decode(src, src_len, dst, dst_len, NULL, 0, 1); }
 int lzo1y_decompress_dict_safe(SRC, lzo_voidp w, const lzo_bytep dict, lzo_uint dict_len)
