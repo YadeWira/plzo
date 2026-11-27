@@ -3,6 +3,7 @@ CC      ?= cc
 CFLAGS  ?= -O2
 CFLAGS  += -std=c99 -Wall -Wextra -fPIC -Ic
 BUILD   := build
+.DEFAULT_GOAL := all
 
 LIBSRC := c/plzo_1x_d.c c/plzo_1bcf_d.c c/plzo_1b_d.c c/plzo_1c_d.c c/plzo_1f_d.c \
           c/plzo_1_d.c c/plzo_2a_d.c \

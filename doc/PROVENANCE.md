@@ -23,3 +23,5 @@ and their sources were not consulted while writing it.
 |---|---|---|
 | LZO1X/1Y/1Z safe decoders | differential fuzz (valid + corrupted streams, rc + bytes) | identical |
 | lzo1x_1, 1_11, 1_12, 1_15 compressors | byte-exact on fuzz + corpus | identical |
+| LZO1X-999 post-pass as used by lzop (`plzo_1x_optimize`) | byte-exact vs liblzo2 post-pass on liblzo2 999 output, corpus + small blocks | identical |
+| lzop `.lzo` container (`plzo_lzop.c`) | lzop 1.04 binary as oracle: byte-exact output, cross-reading, crafted/corrupt headers (`tests/test_lzop.sh`) | identical for -1..-6; -7..-9 limited by the 999 compressor |
