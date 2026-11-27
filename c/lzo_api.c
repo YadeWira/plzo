@@ -68,8 +68,14 @@ int lzo1x_999_compress_dict(SRC, lzo_voidp w, const lzo_bytep dict, lzo_uint dic
 { return lzo1x_999_compress_level(src, src_len, dst, dst_len, w, dict, dict_len, NULL, 8); }
 int lzo1x_999_compress(SRC, lzo_voidp w)
 { return lzo1x_999_compress_level(src, src_len, dst, dst_len, w, NULL, 0, NULL, 8); }
-int lzo1x_decompress(SRC, lzo_voidp w)      { (void)w; return plzo_1x_decode(src, src_len, dst, dst_len, NULL, 0, 0); }
-int lzo1x_decompress_safe(SRC, lzo_voidp w) { (void)w; return plzo_1x_decode(src, src_len, dst, dst_len, NULL, 0, 1); }
+#ifdef PLZO_ASM_X64
+int plzo_1x_decode_x64(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen);
+#  define DEC1X(s, n, d, l) plzo_1x_decode_x64(s, n, d, l)
+#else
+#  define DEC1X(s, n, d, l) plzo_1x_decode(s, n, d, l, NULL, 0, 1)
+#endif
+int lzo1x_decompress(SRC, lzo_voidp w)      { (void)w; return DEC1X(src, src_len, dst, dst_len); }
+int lzo1x_decompress_safe(SRC, lzo_voidp w) { (void)w; return DEC1X(src, src_len, dst, dst_len); }
 int lzo1x_decompress_dict_safe(SRC, lzo_voidp w, const lzo_bytep dict, lzo_uint dict_len)
 { (void)w; return plzo_1x_decode(src, src_len, dst, dst_len, dict, dict ? dict_len : 0, 1); }
 int lzo1x_optimize(lzo_bytep src, lzo_uint src_len, lzo_bytep dst, lzo_uintp dst_len, lzo_voidp w)

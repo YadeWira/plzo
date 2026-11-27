@@ -11,6 +11,18 @@ LIBSRC := c/plzo_1x_d.c c/plzo_1bcf_d.c c/plzo_1b_d.c c/plzo_1c_d.c c/plzo_1f_d.
 LIBSRC := $(filter-out c/plzo_1bcf_d.c,$(LIBSRC))
 OBJ    := $(LIBSRC:c/%.c=$(BUILD)/%.o)
 
+# x86-64: hand-written LZO1X decoder (set NOASM=1 to disable)
+ARCH   := $(shell $(CC) -dumpmachine)
+ifeq ($(NOASM),)
+ifneq ($(filter x86_64-%,$(ARCH)),)
+CFLAGS += -DPLZO_ASM_X64
+OBJ    += $(BUILD)/plzo_1x_d_x64.o
+endif
+endif
+
+$(BUILD)/plzo_1x_d_x64.o: asm/plzo_1x_d_x64.S | $(BUILD)
+	$(CC) -c $< -o $@
+
 all: $(BUILD)/libplzo.a $(BUILD)/libplzo.so $(BUILD)/liblzo2.so.2
 
 $(BUILD)/%.o: c/%.c c/plzo_int.h $(wildcard c/*.inc) | $(BUILD)
