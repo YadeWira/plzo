@@ -12,11 +12,13 @@ const
   PLZO_OK                   = 0;
   PLZO_E_ERROR              = -1;
   PLZO_E_OUT_OF_MEMORY      = -2;
+  PLZO_E_NOT_COMPRESSIBLE   = -3;
   PLZO_E_INPUT_OVERRUN      = -4;
   PLZO_E_OUTPUT_OVERRUN     = -5;
   PLZO_E_LOOKBEHIND_OVERRUN = -6;
   PLZO_E_EOF_NOT_FOUND      = -7;
   PLZO_E_INPUT_NOT_CONSUMED = -8;
+  PLZO_E_NOT_YET_IMPLEMENTED = -9;
   PLZO_E_INVALID_ARGUMENT   = -10;
 
 type
@@ -34,7 +36,27 @@ function Lzo1x1Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUI
 function Lzo1y1Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUInt;
   wrk: Pointer): Integer;
 
+{ heap helpers shared by the plzo units: PlzoGetMem returns nil instead of
+  raising when the allocation fails (C malloc semantics). }
+function PlzoGetMem(n: SizeUInt): Pointer;
+procedure PlzoFreeMem(p: Pointer);
+
 implementation
+
+function PlzoGetMem(n: SizeUInt): Pointer;
+begin
+  if n = 0 then n := 1;
+  try
+    GetMem(Result, n);
+  except
+    Result := nil;
+  end;
+end;
+
+procedure PlzoFreeMem(p: Pointer);
+begin
+  if p <> nil then FreeMem(p);
+end;
 
 function Lzo1xDecode(v: TLzo1xVariant; src: PByte; slen: SizeUInt; dst: PByte;
   var dlen: SizeUInt; dict: PByte; dictlen: SizeUInt): Integer;

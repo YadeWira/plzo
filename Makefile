@@ -1,7 +1,7 @@
 # plzo - build the C library (static, shared, and a liblzo2-compatible shared object)
 CC      ?= cc
 CFLAGS  ?= -O2
-CFLAGS  += -std=c99 -Wall -Wextra -fPIC -Ic
+override CFLAGS += -std=c99 -Wall -Wextra -fPIC -Ic
 BUILD   := build
 .DEFAULT_GOAL := all
 
@@ -16,13 +16,13 @@ OBJ    := $(LIBSRC:c/%.c=$(BUILD)/%.o)
 ARCH   := $(shell $(CC) -dumpmachine)
 ifeq ($(NOASM),)
 ifneq ($(filter x86_64-%,$(ARCH)),)
-CFLAGS += -DPLZO_ASM_X64
+override CFLAGS += -DPLZO_ASM_X64
 OBJ    += $(BUILD)/plzo_1x_d_x64.o
 endif
 endif
 
 $(BUILD)/plzo_1x_d_x64.o: asm/plzo_1x_d_x64.S | $(BUILD)
-	$(CC) -c $< -o $@
+	$(CC) $(CFLAGS) -c $< -o $@
 
 all: $(BUILD)/libplzo.a $(BUILD)/libplzo.so $(BUILD)/liblzo2.so.2
 
@@ -35,12 +35,19 @@ $(BUILD):
 $(BUILD)/libplzo.a: $(OBJ)
 	ar rcs $@ $^
 
+UNAME := $(shell uname -s)
+ifeq ($(UNAME),Darwin)
+SONAME = -Wl,-install_name,@rpath/$(1)
+else
+SONAME = -Wl,-soname,$(1)
+endif
+
 $(BUILD)/libplzo.so: $(OBJ)
-	$(CC) -shared -Wl,-soname,libplzo.so.0 -o $@ $^
+	$(CC) $(CFLAGS) $(LDFLAGS) -shared $(call SONAME,libplzo.so.0) -o $@ $^
 
 # drop-in replacement for the system LZO library (same symbols, same soname)
 $(BUILD)/liblzo2.so.2: $(OBJ)
-	$(CC) -shared -Wl,-soname,liblzo2.so.2 -o $@ $^
+	$(CC) $(CFLAGS) $(LDFLAGS) -shared $(call SONAME,liblzo2.so.2) -o $@ $^
 
 clean:
 	rm -rf $(BUILD)
