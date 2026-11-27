@@ -78,8 +78,10 @@ int lzo1x_decompress(SRC, lzo_voidp w)      { (void)w; return DEC1X(src, src_len
 int lzo1x_decompress_safe(SRC, lzo_voidp w) { (void)w; return DEC1X(src, src_len, dst, dst_len); }
 int lzo1x_decompress_dict_safe(SRC, lzo_voidp w, const lzo_bytep dict, lzo_uint dict_len)
 { (void)w; return plzo_1x_decode(src, src_len, dst, dst_len, dict, dict ? dict_len : 0, 1); }
+/* lzo1x_optimize(c, clen, orig, &olen, wrk): rewrites c in place; orig holds the
+   uncompressed data, *olen its length. */
 int lzo1x_optimize(lzo_bytep src, lzo_uint src_len, lzo_bytep dst, lzo_uintp dst_len, lzo_voidp w)
-{ (void)src; (void)src_len; (void)dst; (void)dst_len; (void)w; return LZO_E_NOT_YET_IMPLEMENTED; }
+{ (void)w; return plzo_1x_optimize(src, src_len, dst, *dst_len); }
 
 /* ---- LZO1Y ---- */
 int lzo1y_1_compress(SRC, lzo_voidp w) { return plzo_1y_1_compress(src, src_len, dst, dst_len, w); }

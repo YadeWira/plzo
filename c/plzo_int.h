@@ -47,8 +47,8 @@ int plzo_1y_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, si
 int plzo_1c_999_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen);
 int plzo_2a_999_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen);
 /* checksums (plzo_check.c) */
-uint32_t plzo_adler32(uint32_t adler, const uint8_t *buf, size_t len);
-uint32_t plzo_crc32(uint32_t crc, const uint8_t *buf, size_t len);
+uint32_t plzo_adler32(uint32_t adler, const void *buf, size_t len);
+uint32_t plzo_crc32(uint32_t crc, const void *buf, size_t len);
 const uint32_t *plzo_crc32_table(void);
 int plzo_1y_1_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk);
 /* LZO1B / LZO1C compressors, byte-exact with lzo1b_N / lzo1c_N_compress

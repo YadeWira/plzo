@@ -3,8 +3,9 @@
  */
 #include "plzo_int.h"
 
-uint32_t plzo_adler32(uint32_t adler, const uint8_t *buf, size_t len)
+uint32_t plzo_adler32(uint32_t adler, const void *vbuf, size_t len)
 {
+    const uint8_t *buf = (const uint8_t *)vbuf;
     uint32_t a = adler & 0xffff, b = adler >> 16;
     if (!buf) return 1;
     while (len) {
@@ -32,8 +33,9 @@ const uint32_t *plzo_crc32_table(void)
     return crc_table;
 }
 
-uint32_t plzo_crc32(uint32_t crc, const uint8_t *buf, size_t len)
+uint32_t plzo_crc32(uint32_t crc, const void *vbuf, size_t len)
 {
+    const uint8_t *buf = (const uint8_t *)vbuf;
     const uint32_t *t = plzo_crc32_table();
     if (!buf) return 0;
     crc = ~crc;
