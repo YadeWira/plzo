@@ -11,8 +11,11 @@
 #define WSIZE    (1u << WBITS)
 #define WMASK    (WSIZE - 1)
 #define H4BITS   16
-#define H3BITS   16
+#define H3BITS   14
 
+unsigned plzo_999_DG[10] = {0,0,0,0,0,0,0,0,0,0};
+unsigned plzo_999_DMODE = 1, plzo_999_LOOKCUT = 1, plzo_999_REG = 0;
+unsigned plzo_999_T2[10] = {9999,9999,9999,9999,9999,8,8,8,32,9999};
 typedef struct {
     unsigned try_lazy, max_lazy, good_length, max_chain, better;
 } lvl_t;
@@ -20,7 +23,7 @@ typedef struct {
 /* calibrated against the reference; see tests/cmp_999.c */
 lvl_t plzo_999_levels[10] = {
     {0, 0, 0, 0},
-    {0, 0, 0, 4}, {0, 0, 0, 8}, {0, 0, 0, 16}, {1, 4, 4096, 16}, {1, 16, 8, 32},
+    {0, 0, 4096, 4}, {0, 0, 4096, 8}, {0, 0, 4096, 16}, {1, 4, 4096, 16}, {1, 16, 8, 32},
     {1, 16, 8, 128}, {2, 32, 8, 256}, {2, 128, 32, 2048, 1}, {2, 4096, 4096, 4096, 1},
 };
 
@@ -33,7 +36,13 @@ typedef struct {
 
 static inline uint32_t k4(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static inline uint32_t h4(uint32_t k) { return (k * 2654435761u) >> (32 - H4BITS); }
-static inline uint32_t h3(uint32_t k) { return ((k & 0xffffff) * 2654435761u) >> (32 - H3BITS); }
+/* 3-byte bucket index; observed: colliding keys share one chain and each entry
+   visited costs one unit of the chain budget */
+static inline uint32_t h3(uint32_t k)
+{
+    uint32_t a = k & 0xff, b = (k >> 8) & 0xff, c = (k >> 16) & 0xff;
+    return ((0x9f5fu * (((a << 5 ^ b) << 5) ^ c)) >> 5) & ((1u << H3BITS) - 1);
+}
 
 static void mf_insert_upto(mf_t *m, size_t upto)
 {
@@ -65,6 +74,7 @@ static inline size_t mlen(const uint8_t *a, const uint8_t *b, size_t lim)
 #define BOFF_MAX 34
 /* longest match at p (smallest offset among longest); positions < p must be inserted.
    bo[len] receives the smallest offset seen that reaches len (2..BOFF_MAX), 0 if none. */
+static unsigned cur_dg, in_look;
 static size_t mf_find(mf_t *m, size_t p, unsigned max_chain, size_t *off_out, size_t *bo)
 {
     const uint8_t *in = m->in, *cur = in + p;
@@ -75,14 +85,20 @@ static size_t mf_find(mf_t *m, size_t p, unsigned max_chain, size_t *off_out, si
     if (lim >= 3) {
         uint32_t key = cur[0] | (uint32_t)cur[1] << 8 | (uint32_t)cur[2] << 16;
         int32_t q = m->head3[h3(key)];
-        unsigned chain = max_chain;
+        unsigned chain = max_chain, cut = 0, used = 0;
         while (q >= 0 && p - (size_t)q <= MAX_OFF) {
+            if (chain-- == 0) break;
+            used++;
             if ((in[q] | (uint32_t)in[q+1] << 8 | (uint32_t)in[q+2] << 16) == key) {
                 size_t l;
-                if (chain-- == 0) break;
                 l = 3 + mlen(in + q + 3, cur + 3, lim - 3);
                 for (size_t k = best + 1; k <= l && k <= BOFF_MAX; k++) if (!bo[k]) bo[k] = p - (size_t)q;
                 if (l > best) { best = l; boff = p - (size_t)q; if (l == lim) break; }
+                if (!cut && cur_dg && in_look && best >= cur_dg) {
+                    cut = 1;
+                    if (plzo_999_DMODE == 1) chain /= 4;
+                    else { unsigned tot = max_chain / 4; chain = tot > used ? tot - used : 0; }
+                }
             }
             q = m->prev3[q & WMASK];
         }
@@ -172,6 +188,7 @@ int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, si
 
     if (level < 1 || level > 9) return PLZO_E_INVALID_ARGUMENT;
     lv = plzo_999_levels[level];
+    cur_dg = plzo_999_DG[level];
     m.in = src; m.n = slen; m.inserted = 0;
     m.head4 = malloc(sizeof(int32_t) << H4BITS); m.head3 = malloc(sizeof(int32_t) << H3BITS);
     m.head2 = malloc(sizeof(int32_t) << 16);
@@ -181,28 +198,36 @@ int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, si
     memset(m.head4, 0xff, sizeof(int32_t) << H4BITS); memset(m.head3, 0xff, sizeof(int32_t) << H3BITS);
     memset(m.head2, 0xff, sizeof(int32_t) << 16);
 
-    size_t searched = 0;   /* positions [0, searched) have a cached result */
-#define SEARCH(q, chain) do { while (searched <= (q)) {                                  \
-        size_t bo[BOFF_MAX + 1], s_ = searched++;                                          \
-        mf_insert_upto(&m, s_);                                                            \
-        mL[s_] = mf_find(&m, s_, s_ == (q) ? (chain) : lv.max_chain, &mO[s_], bo);         \
-        if (!lv.better) ;                                                                  \
-        else if (mL[s_] >= 4 && mL[s_] <= 9 && mO[s_] > 2048 && bo[mL[s_] - 1] && bo[mL[s_] - 1] <= 2048) { \
-            mL[s_]--; mO[s_] = bo[mL[s_]]; }                                               \
-        else if (mL[s_] >= 10 && mL[s_] <= BOFF_MAX && mO[s_] > 16384 && bo[mL[s_] - 1] && bo[mL[s_] - 1] <= 16384) { \
-            mL[s_]--; mO[s_] = bo[mL[s_]]; }                                               \
+    uint8_t *done = calloc(slen + 1, 1);
+    size_t last_len = 0;   /* match length found by the most recent search */
+    size_t prev_mlen = 0;  /* length of the match just emitted (0 after a literal) */
+    unsigned cur_chain = lv.max_chain;
+    int cut_next = 0;      /* next regular search uses a quarter chain */
+#define SEARCH(q, chain) do { if (!done[(q)]) {                                          \
+        size_t bo[BOFF_MAX + 1], s_ = (q);                                                  \
+        done[s_] = 1;                                                                       \
+        mf_insert_upto(&m, s_);                                                             \
+        mL[s_] = mf_find(&m, s_, (chain), &mO[s_], bo);                                     \
+        last_len = mL[s_];                                                                  \
+        if (lv.better && mL[s_] >= 10 && mL[s_] <= BOFF_MAX && mO[s_] > 16384 && bo[mL[s_] - 1] && bo[mL[s_] - 1] <= 16384) { \
+            mL[s_]--; mO[s_] = bo[mL[s_]]; }                                                \
+        if (lv.better && mL[s_] >= 4 && mL[s_] <= 9 && mO[s_] > 2048 && bo[mL[s_] - 1] && bo[mL[s_] - 1] <= 2048) { \
+            mL[s_]--; mO[s_] = bo[mL[s_]]; }                                                \
     } } while (0)
 
     while (p < slen) {
         size_t L, off, lazy = 0;
-        SEARCH(p, lv.max_chain);
+        SEARCH(p, plzo_999_REG && cut_next ? lv.max_chain / 4 : lv.max_chain); (void)prev_mlen; (void)cur_chain;
+        cut_next = 0;
         L = mL[p]; off = mO[p];
-        if (!codable(L, off, lits)) { p++; lits++; continue; }
+        if (!codable(L, off, lits)) { if (plzo_999_REG == 2 && lv.try_lazy && L >= lv.good_length) cut_next = 1; p++; lits++; prev_mlen = 0; continue; }
         for (size_t ahead = 1; ahead <= lv.try_lazy && L < lv.max_lazy; ahead++) {
             size_t L1, off1; long gain;
             if (p + ahead >= slen) break;
             if (ahead >= 2 && clen(L, off, lits) < 3) break;
-            SEARCH(p + ahead, L >= lv.good_length ? lv.max_chain / 4 : lv.max_chain);
+            in_look = 1;
+            SEARCH(p + ahead, (plzo_999_LOOKCUT == 1 ? L : last_len) >= lv.good_length ? lv.max_chain / 4 : lv.max_chain);
+            in_look = 0;
             L1 = mL[p + ahead]; off1 = mO[p + ahead];
             if (L1 < 2) continue;
             gain = (long)ahead + (long)litpen(lits, lits + ahead)
@@ -211,19 +236,23 @@ int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, si
             if ((long)L1 >= (long)L + gain) { lazy = ahead; break; }
         }
         if (lazy >= 2 && codable(lazy, off, lits) && clen(lazy, off, lits) <= lazy) L = lazy;
-        else if (lazy) { p += lazy; lits += lazy; continue; }
+        else if (lazy) { p += lazy; lits += lazy; prev_mlen = 0; continue; }
         if (lits) op = emit_lits(op, dst, src + p - lits, lits);
         op = emit_match(op, L, off, lits);
-        p += L; lits = 0;
+        if (lv.try_lazy && L >= lv.max_lazy && L >= lv.good_length) cut_next = 1;
+        p += L; lits = 0; prev_mlen = L;
     }
     if (lits) op = emit_lits(op, dst, src + p - lits, lits);
     *op++ = 0x11; *op++ = 0; *op++ = 0;
     *dlen = (size_t)(op - dst);
-    free(m.head4); free(m.head3); free(m.head2); free(m.prev4); free(m.prev3); free(mL); free(mO);
+    free(m.head4); free(m.head3); free(m.head2); free(m.prev4); free(m.prev3); free(mL); free(mO); free(done);
     return PLZO_OK;
 }
 
 /* test hook: override level parameters */
+void plzo_999_set_dg(int level, unsigned g, unsigned mode, unsigned lc) { plzo_999_DG[level] = g; plzo_999_DMODE = mode; plzo_999_LOOKCUT = lc; }
+void plzo_999_set_T2(int level, unsigned t) { plzo_999_T2[level] = t; }
+void plzo_999_set_mode(unsigned lc, unsigned reg) { plzo_999_LOOKCUT = lc; plzo_999_REG = reg; }
 void plzo_999_set_better(int level, unsigned b) { plzo_999_levels[level].better = b; }
 void plzo_999_set_level(int level, unsigned try_lazy, unsigned max_lazy, unsigned good, unsigned chain)
 {
