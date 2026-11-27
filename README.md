@@ -1,6 +1,6 @@
 # plzo
 
-**plzo**: an MIT-licensed reimplementation of **LZO**, in FreePascal and C,
+**plzo** (Pascal LZO): an MIT-licensed reimplementation of **LZO**, in FreePascal and C,
 with some x86-64 assembly; no libraries. It reads and writes every LZO
 format (LZO1, 1A, 1B, 1C, 1F, 1X, 1Y, 1Z and 2A). Its goal is for each
 compressor to produce **the same bytes as LZO 2.10**. That way, programs
