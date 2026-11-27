@@ -1,0 +1,58 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,    name: linux-x64,   cflags: "" }
+          - { os: ubuntu-latest,    name: linux-x86,   cflags: "-m32", apt: "gcc-multilib", noasm: "1" }
+          - { os: ubuntu-24.04-arm, name: linux-arm64, cflags: "" }
+          - { os: macos-latest,     name: macos-arm64, cflags: "" }
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.apt
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
+      - name: library
+        run: make CFLAGS="-O2 ${{ matrix.cflags }}" NOASM=${{ matrix.noasm }}
+      - name: selftest
+        run: |
+          SRC="c/plzo_1x_d.c c/plzo_1b_d.c c/plzo_1c_d.c c/plzo_1f_d.c c/plzo_1_d.c c/plzo_2a_d.c c/plzo_1x_c1.c c/plzo_1x_999.c c/plzo_1c_999.c c/plzo_2a_999.c c/plzo_1bc_c.c c/plzo_1_c.c c/plzo_1f_c.c c/plzo_check.c"
+          ASM=""; DEF=""
+          if [ "$(uname -m)" = "x86_64" ] && [ -z "${{ matrix.noasm }}" ]; then ASM=asm/plzo_1x_d_x64.S; DEF=-DPLZO_ASM_X64; fi
+          cc -std=c99 -O2 ${{ matrix.cflags }} $DEF -Ic -o selftest tests/selftest.c $SRC $ASM
+          ./selftest | tail -1
+          ./selftest | grep -q "0 failures, digest fcdf3d01"
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64, sys: MINGW64, env: x86_64, asm: "1" }
+          - { name: windows-x86, sys: MINGW32, env: i686,   asm: "" }
+    runs-on: windows-latest
+    name: ${{ matrix.name }}
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.sys }}
+          install: make mingw-w64-${{ matrix.env }}-gcc
+      - name: selftest
+        run: |
+          SRC="c/plzo_1x_d.c c/plzo_1b_d.c c/plzo_1c_d.c c/plzo_1f_d.c c/plzo_1_d.c c/plzo_2a_d.c c/plzo_1x_c1.c c/plzo_1x_999.c c/plzo_1c_999.c c/plzo_2a_999.c c/plzo_1bc_c.c c/plzo_1_c.c c/plzo_1f_c.c c/plzo_check.c"
+          ASM=""; DEF=""
+          if [ -n "${{ matrix.asm }}" ]; then ASM=asm/plzo_1x_d_x64.S; DEF=-DPLZO_ASM_X64; fi
+          gcc -std=c99 -O2 $DEF -Ic -o selftest.exe tests/selftest.c $SRC $ASM
+          ./selftest.exe | tail -1
+          ./selftest.exe | grep -q "0 failures, digest fcdf3d01"
