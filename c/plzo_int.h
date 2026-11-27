@@ -32,4 +32,17 @@ int plzo_1f_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, 
 int plzo_1_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int safe);
 int plzo_1a_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int safe);
 int plzo_2a_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int safe);
+/* Length-preserving post-pass applied by lzop to LZO1X-999 output (in place).
+   orig/olen: the uncompressed data of the block. Returns PLZO_OK or an error
+   (stream left unchanged). */
+int plzo_1x_optimize(uint8_t *c, size_t clen, const uint8_t *orig, size_t olen);
+/* Compressors (see plzo_1x_c1.c / plzo_1x_999.c). */
+int plzo_1x_1_compress_bits(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen,
+                            void *wrk, unsigned dbits);
+int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level);
+/* byte-exact equivalents of lzo1c_999_compress / lzo2a_999_compress
+   (no work memory argument; return PLZO_OK or PLZO_E_OUT_OF_MEMORY).
+   dst needs room for slen + slen/8 + 64 bytes in the worst case. */
+int plzo_1c_999_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen);
+int plzo_2a_999_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen);
 #endif
