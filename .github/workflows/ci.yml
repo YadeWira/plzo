@@ -30,6 +30,24 @@ jobs:
           ./build/plzo selftest -q | grep -q "0 failures, digest FCDF3D01"
           ./build/plzo a -q Makefile && ./build/plzo t Makefile.lzo
           bash tests/cli.sh ./build/plzo /tmp/plzo-cli
+      - name: plugins (7-Zip and zpaq-std)
+        if: matrix.name == 'linux-x64'
+        run: |
+          sudo apt-get install -y --no-install-recommends lzop zpaq
+          make test-7z
+          plugins/zpaqstd/build.sh
+          mkdir -p zs/codecs zs/in
+          curl -sSfL -o zs/zpaq-std https://github.com/YadeWira/zpaq-std/releases/download/v2.19.0/zpaq-std-v2.19.0-linux-x64
+          chmod +x zs/zpaq-std
+          cp build/zpaqstd/plzo.so zs/codecs/
+          for f in README.md Makefile c/plzo_1x_999.c doc/CLI.md; do lzop -q -3 -o zs/in/$(basename $f).lzo $f; cp $f zs/in/; done
+          (cd zs && ./zpaq-std a ma.zpaq in -mae:plzo:lzo1x:5 && ./zpaq-std a sa.zpaq in -sat:plzo:lzop0 -m5 | tee sa.log)
+          grep -q 'lzop0' zs/sa.log
+          for a in ma sa; do
+            rm -rf zs/o_$a zs/z_$a; mkdir -p zs/o_$a zs/z_$a
+            (cd zs && ./zpaq-std x $a.zpaq -to o_$a) && diff -r zs/in zs/o_$a/in
+            (cd zs/z_$a && zpaq x ../$a.zpaq) && diff -r zs/in zs/z_$a/in   # zpaq 7.15: the ZPAQL alone
+          done
       - name: selftest
         run: |
           SRC="c/plzo_1x_d.c c/plzo_1b_d.c c/plzo_1c_d.c c/plzo_1f_d.c c/plzo_1_d.c c/plzo_2a_d.c c/plzo_1x_c1.c c/plzo_1x_999.c c/plzo_1c_999.c c/plzo_2a_999.c c/plzo_1bc_c.c c/plzo_1_c.c c/plzo_1f_c.c c/plzo_check.c"
