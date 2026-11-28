@@ -29,6 +29,7 @@ jobs:
           ./build/plzo selftest -q | tail -1
           ./build/plzo selftest -q | grep -q "0 failures, digest FCDF3D01"
           ./build/plzo a -q Makefile && ./build/plzo t Makefile.lzo
+          bash tests/cli.sh ./build/plzo /tmp/plzo-cli
       - name: selftest
         run: |
           SRC="c/plzo_1x_d.c c/plzo_1b_d.c c/plzo_1c_d.c c/plzo_1f_d.c c/plzo_1_d.c c/plzo_2a_d.c c/plzo_1x_c1.c c/plzo_1x_999.c c/plzo_1c_999.c c/plzo_2a_999.c c/plzo_1bc_c.c c/plzo_1_c.c c/plzo_1f_c.c c/plzo_check.c"

@@ -79,11 +79,15 @@ Lzo1xDecode(lvX, src, n, dst, dlen);             // = lzo1x_decompress_safe
 ## Command line
 
 ```sh
-plzo a file          # -> file.lzo, the same file lzop -3 writes
-plzo x file.lzo      # -> file
-plzo t file.lzo      # test
-plzo bench file      # every LZO method: ratio and speed
+plzo a file          # -> file.lzo, the same file lzop -3 writes (-1..-9, --crc32, --filter=N)
+plzo x file.lzo      # -> file, every checksum verified before it takes its name
+plzo t file.lzo      # test;  plzo list / info: what a file holds
+plzo bench file      # a, a --no-verify and x speeds (--methods: every LZO method)
+plzo selftest        # every method; digest FCDF3D01
 ```
+
+The switches, exit codes and guarantees are the pack-algorithm family's
+([doc/CLI.md](doc/CLI.md)).
 
 ## In 7-Zip and zpaq-std
 
@@ -107,7 +111,7 @@ decoder, so any zpaq extracts it ([plugins/zpaqstd](plugins/zpaqstd/README.md)).
 
 ```sh
 make                          # C library, Linux/macOS/MinGW
-make cli                      # build/plzo (FreePascal)
+make cli                      # build/plzo (FreePascal); make test-cli: tests/cli.sh; make cli-win64
 make 7z                       # build/plzo7z.so, the 7-Zip plugin (make test-7z: its tests)
 plugins/zpaqstd/build.sh      # build/zpaqstd/plzo.so, the zpaq-std codec
 fpc -Fupas tests/pas_test1x.pas

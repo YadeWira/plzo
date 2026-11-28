@@ -1,0 +1,326 @@
+#!/bin/bash
+# The plzo command, from the outside (after PJA's pas/tests/cli.sh, MIT):
+# round trips, lzop compatibility, existing outputs, links, damage, a write
+# cut short, every usage error; t, info, report and its privacy, bench,
+# selftest, --stats and --json.
+#
+#   tests/cli.sh <plzo binary> <work directory>
+# env: LZOP_BIN (the lzop 1.04 binary; its cells are skipped without it),
+#      CORPUS (a directory of sample files), LZOP_SAMPLES (lzop files of
+#      every variant; read only, copied first)
+set -uo pipefail
+PLZO=$(realpath "$1"); W=$2
+LZOP_BIN=${LZOP_BIN:-/mnt/IA_LAB/agentes/plzo/tools-bin/x/usr/bin/lzop}
+CORPUS=${CORPUS:-/mnt/IA_LAB/agentes/plzo/corpus}
+LZOP_SAMPLES=${LZOP_SAMPLES:-/mnt/OSR_D3/fileFormatSamples/fileFormatSamples/archive/lzopVariantes}
+cells=0; failures=0
+check() {   # check <description> <command...>: the command has to succeed
+  local what=$1; shift
+  cells=$((cells + 1))
+  if "$@" > /dev/null 2>&1; then printf '  %-74s ok\n' "$what"
+  else printf '  %-74s FAIL\n' "$what"; failures=$((failures + 1)); fi
+}
+rc() { "$@" > /dev/null 2>&1; echo $?; }
+export PLZO LZOP_BIN W
+export -f rc
+
+rm -rf "$W"; mkdir -p "$W/in" "$W/s"
+# corpus copies: up to 40 files under 2 MB, spread over the corpus
+if [ -d "$CORPUS" ]; then
+  find "$CORPUS" -maxdepth 1 -type f -size -2M | sort | awk 'NR % 10 == 1' | head -40 | while read -r f; do cp "$f" "$W/in/"; done
+fi
+# and the edges: empty, one byte, one block, a block and one, incompressible, text
+: > "$W/in/empty"; printf x > "$W/in/one"
+head -c 262144 /dev/zero | tr '\0' 'a' > "$W/in/block"
+{ cat "$W/in/block"; printf b; } > "$W/in/block1"
+head -c 300000 /dev/urandom > "$W/in/random"
+for i in $(seq 1 3000); do echo "line $i of a text that repeats itself, more or less"; done > "$W/in/text.txt"
+n=$(ls "$W/in" | wc -l)
+check "samples: $n files" test "$n" -ge 6
+HAVE_LZOP=0; [ -x "$LZOP_BIN" ] && HAVE_LZOP=1
+
+echo "--- round trip of every sample"
+check "a, all at once, into a directory" "$PLZO" a -q "$W"/in/* -o "$W/lzo/"
+check "  one .lzo per input, named FILE.lzo" bash -c "[ \$(ls '$W/lzo' | wc -l) -eq $n ] && [ -e '$W/lzo/text.txt.lzo' ]"
+check "x, all at once" "$PLZO" x -q "$W"/lzo/*.lzo -o "$W/out/"
+same=0
+for f in "$W"/in/*; do cmp -s "$f" "$W/out/$(basename "$f")" && same=$((same + 1)); done
+check "  every file back byte for byte ($same of $n)" test "$same" -eq "$n"
+check "every level and option back byte for byte (-1 -5 -7 -9 --crc32 --filter=3)" bash -c '
+  for o in -1 -5 -7 -9 --crc32 --filter=3; do
+    rm -rf "$W/lv" && "$PLZO" a -q $o "$W/in/text.txt" "$W/in/random" "$W/in/block1" -o "$W/lv/" &&
+    "$PLZO" x -q "$W"/lv/*.lzo -o "$W/lv/x/" || exit 1
+    for f in text.txt random block1; do cmp -s "$W/in/$f" "$W/lv/x/$f" || exit 1; done
+  done'
+check "the same .lzo with 1 thread and with 4" bash -c "
+  '$PLZO' a -q -th 1 '$W'/in/* -o '$W/t1/' && '$PLZO' a -q --threads=4 '$W'/in/* -o '$W/t4/' &&
+  for f in '$W'/t1/*; do cmp -s \"\$f\" '$W/t4/'\$(basename \"\$f\") || exit 1; done"
+check "with -th 4 and several files, the lines follow the input order" bash -c "
+  '$PLZO' a -th 4 '$W'/in/* -o '$W/ord/' | sed 's/ ->.*//' > '$W/ord.txt' &&
+  ls -d '$W'/in/* > '$W/ord_in.txt' && cmp -s '$W/ord.txt' '$W/ord_in.txt'"
+check "--no-verify: the very same .lzo" bash -c "
+  '$PLZO' a -q --no-verify '$W'/in/* -o '$W/nv/' && for f in '$W'/lzo/*; do cmp -s \"\$f\" '$W/nv/'\$(basename \"\$f\") || exit 1; done"
+check "-n: a and x write nothing, and say what they would" bash -c "
+  '$PLZO' a -n '$W/in/text.txt' -o '$W/dry/' | grep -q 'text.txt.lzo' && [ ! -e '$W/dry' ] &&
+  '$PLZO' x -n '$W/lzo/text.txt.lzo' -o '$W/dryx/' | grep -q 'text.txt' && [ ! -e '$W/dryx' ]"
+check "a refuses a .lzo (rc 1), nothing written" bash -c "
+  cp '$W/lzo/text.txt.lzo' '$W/s/again' && [ \$('$PLZO' a '$W/s/again' >/dev/null 2>&1; echo \$?) -eq 1 ] && [ ! -e '$W/s/again.lzo' ]"
+check "x refuses what is not a .lzo (rc 1), nothing written" bash -c "
+  cp '$W/in/text.txt' '$W/s/plain.lzo' && [ \$('$PLZO' x '$W/s/plain.lzo' 2>&1 >/dev/null | grep -c 'not a .lzo') -eq 1 ] &&
+  [ ! -e '$W/s/plain' ]"
+check "x: .tzo gives .tar, a name without .lzo the stored name" bash -c "
+  cp '$W/lzo/text.txt.lzo' '$W/s/pack.tzo' && '$PLZO' x -q '$W/s/pack.tzo' && cmp -s '$W/in/text.txt' '$W/s/pack.tar' &&
+  mkdir -p '$W/s/sn' && cp '$W/lzo/text.txt.lzo' '$W/s/sn/blob' && '$PLZO' x -q '$W/s/sn/blob' && cmp -s '$W/in/text.txt' '$W/s/sn/text.txt'"
+check "x: no suffix and no stored name: rc 1 asking for -o; with -o it goes" bash -c "
+  printf x > '$W/s/x1' && '$PLZO' a -q '$W/s/x1' && python3 -I - '$W/s/x1.lzo' '$W/s/noname' <<'EOF'
+import sys
+d = bytearray(open(sys.argv[1], 'rb').read())
+# the header after the magic: name_len at 9+16+8, then the name and the checksum (adler32)
+hs = 9; nl_at = hs + 2 + 2 + 2 + 1 + 1 + 4 + 4 + 4 + 4
+nl = d[nl_at]
+h = d[hs:nl_at] + b'\0'
+def adler(b):
+    a, s = 1, 0
+    for c in b: a = (a + c) % 65521; s = (s + a) % 65521
+    return (s << 16) | a
+o = d[:hs] + h + adler(h).to_bytes(4, 'big') + d[nl_at + 1 + nl + 4:]
+open(sys.argv[2], 'wb').write(o)
+EOF
+  [ \$('$PLZO' x '$W/s/noname' 2>&1 >/dev/null | grep -c 'give -o') -eq 1 ] &&
+  '$PLZO' x -q '$W/s/noname' -o '$W/s/named' && cmp -s '$W/s/x1' '$W/s/named'"
+
+if [ "$HAVE_LZOP" = 1 ]; then
+  echo "--- lzop 1.04 compatibility"
+  check "a writes what lzop writes, byte for byte (-1 -3 -7 -9 --crc32 --filter=4)" bash -c '
+    mkdir -p "$W/lz" && cp "$W/in/text.txt" "$W/in/random" "$W/in/block1" "$W/in/empty" "$W/lz/" && chmod 640 "$W/lz/text.txt"
+    for o in -1 -3 -7 -9 --crc32 --filter=4; do
+      for f in text.txt random block1 empty; do
+        rm -f "$W/lz/ref.lzo" "$W/lz/$f.lzo"
+        "$LZOP_BIN" $o -o "$W/lz/ref.lzo" "$W/lz/$f" && "$PLZO" a -q $o "$W/lz/$f" && cmp -s "$W/lz/ref.lzo" "$W/lz/$f.lzo" || exit 1
+      done
+    done'
+  check "  every corpus copy at -3: byte for byte as lzop" bash -c '
+    mkdir -p "$W/lzc" && for f in "$W"/in/*; do
+      b=$(basename "$f"); "$LZOP_BIN" -o "$W/lzc/$b.ref" "$f" && "$PLZO" a -q "$f" -o "$W/lzc/" && cmp -s "$W/lzc/$b.ref" "$W/lzc/$b.lzo" || exit 1
+    done'
+  check "lzop -t accepts every .lzo plzo wrote, and lzop -d gives the input back" bash -c '
+    for f in "$W"/lzo/*.lzo; do b=$(basename "$f" .lzo); "$LZOP_BIN" -qt "$f" && "$LZOP_BIN" -dc "$f" | cmp -s - "$W/in/$b" || exit 1; done'
+  check "x gives back the original's time and permissions, as lzop -d does" bash -c "
+    mkdir -p '$W/mt' && cp '$W/in/text.txt' '$W/mt/m.txt' && chmod 604 '$W/mt/m.txt' && touch -d '2001-02-03 04:05:06' '$W/mt/m.txt' &&
+    '$PLZO' a -q '$W/mt/m.txt' && mkdir '$W/mt/x' && '$PLZO' x -q '$W/mt/m.txt.lzo' -o '$W/mt/x/' &&
+    [ \"\$(stat -c '%a %Y' '$W/mt/m.txt')\" = \"\$(stat -c '%a %Y' '$W/mt/x/m.txt')\" ]"
+fi
+if [ -d "$LZOP_SAMPLES" ]; then
+  echo "--- lzop's own files, every variant (copies)"
+  mkdir -p "$W/v"; cp "$LZOP_SAMPLES"/*.lzo "$LZOP_SAMPLES"/*.tzo "$W/v/" 2>/dev/null
+  nv=$(ls "$W"/v/*.?zo | wc -l)
+  check "t: all $nv verify" "$PLZO" t -q "$W"/v/*.lzo "$W"/v/*.tzo
+  if [ "$HAVE_LZOP" = 1 ]; then
+    check "x: every one gives what lzop -d gives (.tzo as .tar)" bash -c '
+      "$PLZO" x -q "$W"/v/*.lzo "$W"/v/*.tzo -o "$W/vx/" || exit 1
+      for f in "$W"/v/*.lzo; do b=$(basename "$f" .lzo); "$LZOP_BIN" -dc "$f" | cmp -s - "$W/vx/$b" || exit 1; done
+      for f in "$W"/v/*.tzo; do b=$(basename "$f" .tzo); "$LZOP_BIN" -dc "$f" | cmp -s - "$W/vx/$b.tar" || exit 1; done'
+  fi
+  check "a file without checksums (lzop -F): t says there was none to verify" bash -c "
+    f=\$(ls '$W'/v/*filter_nocheck*.lzo | head -1) && '$PLZO' t \"\$f\" | grep -q 'no checksum to verify'"
+  check "list: each one's original size, method and checks" bash -c "
+    '$PLZO' list '$W'/v/*.n9.lzo | grep -q 'LZO1X-999 -9' && '$PLZO' list '$W'/v/*.crc32.lzo | grep -q crc32"
+fi
+
+echo "--- existing outputs, links, shared names"
+mkdir -p "$W/e"; cp "$W/in/text.txt" "$W/e/a.txt"; echo keep > "$W/e/a.txt.lzo"
+check "a over an existing output: rc 1, untouched" bash -c "
+  [ \$('$PLZO' a '$W/e/a.txt' >/dev/null 2>&1; echo \$?) -eq 1 ] && [ \"\$(cat '$W/e/a.txt.lzo')\" = keep ]"
+check "  with -f: replaced, and it extracts" bash -c "
+  '$PLZO' a -q -f '$W/e/a.txt' && '$PLZO' t -q '$W/e/a.txt.lzo'"
+check "x over an existing output: rc 1, untouched; with -f replaced" bash -c "
+  mkdir -p '$W/e/x' && echo keep > '$W/e/x/a.txt' &&
+  [ \$('$PLZO' x '$W/e/a.txt.lzo' -o '$W/e/x/' >/dev/null 2>&1; echo \$?) -eq 1 ] && [ \"\$(cat '$W/e/x/a.txt')\" = keep ] &&
+  '$PLZO' x -q -f '$W/e/a.txt.lzo' -o '$W/e/x/' && cmp -s '$W/e/a.txt' '$W/e/x/a.txt'"
+check "a -f x -o x: rc 1, is the input itself, x untouched" bash -c "
+  cp '$W/e/a.txt' '$W/e/self' && [ \$('$PLZO' a -f '$W/e/self' -o '$W/e/self' 2>&1 >/dev/null | grep -c 'is the input itself') -eq 1 ] &&
+  [ \$(rc '$PLZO' a -f '$W/e/self' -o '$W/e/self') -eq 1 ] && cmp -s '$W/e/a.txt' '$W/e/self'"
+check "x -f x.lzo -o x.lzo: rc 1, is the input itself, the .lzo untouched" bash -c "
+  cp '$W/e/a.txt.lzo' '$W/e/s.lzo' && cp '$W/e/s.lzo' '$W/e/s.ref' &&
+  [ \$('$PLZO' x -f '$W/e/s.lzo' -o '$W/e/s.lzo' 2>&1 >/dev/null | grep -c 'is the input itself') -eq 1 ] && cmp -s '$W/e/s.lzo' '$W/e/s.ref'"
+check "an output name that is a link to the input, with -f: refused, input untouched" bash -c "
+  ln -sf self '$W/e/lnk' && [ \$('$PLZO' a -f '$W/e/self' -o '$W/e/lnk' 2>&1 >/dev/null | grep -c 'a link to it') -eq 1 ] &&
+  cmp -s '$W/e/a.txt' '$W/e/self' && [ -L '$W/e/lnk' ]"
+check "a dangling link at the output name: refused without -f; -f replaces the link, not its target" bash -c "
+  ln -sf '$W/e/target' '$W/e/b.txt.lzo' && cp '$W/e/a.txt' '$W/e/b.txt' &&
+  [ \$(rc '$PLZO' a '$W/e/b.txt') -eq 1 ] && [ -L '$W/e/b.txt.lzo' ] && [ ! -e '$W/e/target' ] &&
+  '$PLZO' a -q -f '$W/e/b.txt' && [ ! -L '$W/e/b.txt.lzo' ] && [ ! -e '$W/e/target' ] && '$PLZO' t -q '$W/e/b.txt.lzo'"
+check "two inputs, one output (--output-dir): the second fails naming the first" bash -c "
+  mkdir -p '$W/e/d1' '$W/e/d2' && cp '$W/in/text.txt' '$W/e/d1/p' && cp '$W/in/random' '$W/e/d2/p' &&
+  ! '$PLZO' a -q '$W/e/d1/p' '$W/e/d2/p' --output-dir='$W/e/od' 2> '$W/e/err.txt' &&
+  grep -q 'also the output of' '$W/e/err.txt' && '$PLZO' x -q '$W/e/od/p.lzo' -o '$W/e/odx/' && cmp -s '$W/e/d1/p' '$W/e/odx/p'"
+check "  the same file twice: the second fails, with -f too" bash -c "
+  ! '$PLZO' a -q -f '$W/e/d1/p' '$W/e/d1/p' --output-dir='$W/e/od2' 2>/dev/null && [ -e '$W/e/od2/p.lzo' ]"
+check "an output that is another input of the run: refused" bash -c "
+  cp '$W/e/a.txt.lzo' '$W/e/q.lzo' && cp '$W/e/a.txt' '$W/e/q' &&
+  ! '$PLZO' a -q -f '$W/e/q' '$W/e/q.lzo' 2> '$W/e/err2.txt' && grep -q 'also an input of this run' '$W/e/err2.txt'"
+check "x: two .lzo of the same name into one directory: the second fails" bash -c "
+  mkdir -p '$W/e/y1' '$W/e/y2' && cp '$W/e/a.txt.lzo' '$W/e/y1/' && cp '$W/e/a.txt.lzo' '$W/e/y2/' &&
+  ! '$PLZO' x -q '$W/e/y1/a.txt.lzo' '$W/e/y2/a.txt.lzo' -o '$W/e/yo/' 2>/dev/null && cmp -s '$W/e/a.txt' '$W/e/yo/a.txt'"
+check "-n on an existing output fails as the real run would" bash -c "[ \$(rc '$PLZO' a -n '$W/e/a.txt') -eq 1 ]"
+
+echo "--- damage"
+mkdir -p "$W/d"; cp "$W/lzo/text.txt.lzo" "$W/d/t.txt.lzo"
+sz=$(stat -c %s "$W/d/t.txt.lzo")
+python3 -I -c "
+import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[len(d) // 2] ^= 8; open(sys.argv[2], 'wb').write(d)" "$W/d/t.txt.lzo" "$W/d/bad.txt.lzo"
+head -c $((sz - 100)) "$W/d/t.txt.lzo" > "$W/d/cut.txt.lzo"
+python3 -I -c "
+import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[20] ^= 1; open(sys.argv[2], 'wb').write(d)" "$W/d/t.txt.lzo" "$W/d/hdr.txt.lzo"
+check "one bit in the data: x rc 1, nothing written" bash -c "[ \$(rc '$PLZO' x '$W/d/bad.txt.lzo') -eq 1 ] && [ ! -e '$W/d/bad.txt' ]"
+check "  t says FAILED: checksum error, rc 1" bash -c "'$PLZO' t '$W/d/bad.txt.lzo' 2>&1 | grep -q 'FAILED: checksum error'; [ \$(rc '$PLZO' t '$W/d/bad.txt.lzo') -eq 1 ]"
+check "  --keep-corrupt: kept as NAME.corrupt, rc 1, never under its name" bash -c "
+  [ \$(rc '$PLZO' x --keep-corrupt '$W/d/bad.txt.lzo') -eq 1 ] && [ -e '$W/d/bad.txt.corrupt' ] && [ ! -e '$W/d/bad.txt' ]"
+check "  again: NAME.corrupt.1" bash -c "[ \$(rc '$PLZO' x --keep-corrupt '$W/d/bad.txt.lzo') -eq 1 ] && [ -e '$W/d/bad.txt.corrupt.1' ]"
+check "cut short: rc 1 (unexpected end of file), nothing written" bash -c "
+  '$PLZO' x '$W/d/cut.txt.lzo' 2>&1 | grep -q 'unexpected end of file' ; [ ! -e '$W/d/cut.txt' ]"
+check "  --keep-corrupt keeps what came before the cut" bash -c "
+  [ \$(rc '$PLZO' x --keep-corrupt '$W/d/cut.txt.lzo') -eq 1 ] && [ -e '$W/d/cut.txt.corrupt' ] && [ ! -e '$W/d/cut.txt' ] &&
+  cmp -s '$W/d/cut.txt.corrupt' <(head -c \$(stat -c %s '$W/d/cut.txt.corrupt') '$W/in/text.txt')"
+check "a header bit: rc 1, says header corrupted" bash -c "
+  '$PLZO' x '$W/d/hdr.txt.lzo' 2>&1 | grep -q 'header corrupted' && [ \$(rc '$PLZO' x '$W/d/hdr.txt.lzo') -eq 1 ] && [ ! -e '$W/d/hdr.txt' ]"
+check "--max-output below the original: x and t rc 1 before decoding, nothing written" bash -c "
+  [ \$(rc '$PLZO' x --max-output=1K '$W/d/t.txt.lzo') -eq 1 ] && [ ! -e '$W/d/t.txt' ] &&
+  '$PLZO' t --max-output=1K '$W/d/t.txt.lzo' 2>&1 | grep -q 'larger than --max-output'"
+check "  --max-output=0 (no limit) and one that fits: it goes" bash -c "
+  '$PLZO' t -q --max-output=0 '$W/d/t.txt.lzo' && '$PLZO' x -q --max-output=1M '$W/d/t.txt.lzo' && cmp -s '$W/d/t.txt' '$W/in/text.txt'"
+check "zeros after the end: ignored; other trailing bytes: a warning, rc 0" bash -c "
+  { cat '$W/d/t.txt.lzo'; head -c 100 /dev/zero; } > '$W/d/z.lzo' && [ -z \"\$('$PLZO' t -q '$W/d/z.lzo' 2>&1)\" ] &&
+  { cat '$W/d/t.txt.lzo'; printf junk; } > '$W/d/j.lzo' && '$PLZO' t -q '$W/d/j.lzo' 2>&1 | grep -q 'warning'"
+check "two members (cat a.lzo b.lzo): joined, with a warning" bash -c "
+  cat '$W/lzo/text.txt.lzo' '$W/lzo/one.lzo' > '$W/d/two.lzo' && '$PLZO' x -q '$W/d/two.lzo' 2>&1 | grep -q 'several members' &&
+  cat '$W/in/text.txt' '$W/in/one' | cmp -s - '$W/d/two'"
+
+echo "--- interrupted runs"
+# text at -9 (LZO1X-999): several seconds to compress
+for i in $(seq 1 100); do cat "$W/in/text.txt"; done > "$W/s/big"
+for sig in INT TERM HUP; do
+  case $sig in INT) want=130;; TERM) want=143;; HUP) want=129;; esac
+  check "SIG$sig in the middle of a write: exit $want, no temporary, no output" bash -c "
+    set -m; rm -f '$W/s/big.lzo'; '$PLZO' a -9 '$W/s/big' & p=\$!; sleep 0.7; kill -$sig \$p; wait \$p; r=\$?
+    [ \$r -eq $want ] && [ ! -e '$W/s/big.lzo' ] && [ -z \"\$(ls -A '$W/s' | grep plzo-tmp)\" ]"
+done
+check "a closed pipe (SIGPIPE): exit 141" bash -c "
+  set --; for i in \$(seq 1 300); do set -- \"\$@\" '$W/in/text.txt'; done; '$PLZO' info \"\$@\" | head -c 1 > /dev/null; [ \${PIPESTATUS[0]} -eq 141 ]"
+check "a temporary left by a killed run is named, and --clean-temps deletes it" bash -c "
+  mkdir -p '$W/lt' && cp '$W/in/text.txt' '$W/lt/' && : > '$W/lt/.plzo-tmp-999999-0' && touch -d '2 hours ago' '$W/lt/.plzo-tmp-999999-0' &&
+  '$PLZO' a -q '$W/lt/text.txt' 2>&1 | grep -q 'found 1 leftover temporary' && [ -e '$W/lt/.plzo-tmp-999999-0' ] &&
+  '$PLZO' a -q -f --clean-temps '$W/lt/text.txt' 2>&1 | grep -q 'deleted 1 leftover' && [ ! -e '$W/lt/.plzo-tmp-999999-0' ]"
+check "  a young one, or one of a live process, is left alone" bash -c "
+  : > '$W/lt/.plzo-tmp-999998-0' && : > '$W/lt/.plzo-tmp-'\$\$'-1' && touch -d '2 hours ago' '$W/lt/.plzo-tmp-'\$\$'-1' &&
+  '$PLZO' a -q -f --clean-temps '$W/lt/text.txt' && [ -e '$W/lt/.plzo-tmp-999998-0' ] && [ -e '$W/lt/.plzo-tmp-'\$\$'-1' ]"
+check "--no-sync: the same .lzo" bash -c "'$PLZO' a -q --no-sync '$W/in/text.txt' -o '$W/s/ns.lzo' && cmp -s '$W/s/ns.lzo' '$W/lzo/text.txt.lzo'"
+check "PLZO_SYNC_INLINE=1 (no committer): the same .lzo files" bash -c "
+  PLZO_SYNC_INLINE=1 '$PLZO' a -q '$W'/in/* -o '$W/inl/' && for f in '$W'/lzo/*; do cmp -s \"\$f\" '$W/inl/'\$(basename \"\$f\") || exit 1; done"
+
+echo "--- usage errors: exit 2, nothing written"
+u() { local what=$1; shift; check "$what" bash -c "[ \$(rc \"\$@\") -eq 2 ]" _ "$@"; }
+u "no arguments" "$PLZO"
+u "unknown command" "$PLZO" l "$W/lzo/one.lzo"
+u "unknown option" "$PLZO" a --bogus "$W/in/one"
+u "no input files" "$PLZO" a
+u "-th 0" "$PLZO" a -th 0 "$W/in/one"
+u "-th 65" "$PLZO" a -th 65 "$W/in/one"
+u "-th4 glued" "$PLZO" a -th4 "$W/in/one"
+u "--threads=x" "$PLZO" a --threads=x "$W/in/one"
+u "-th without a value" "$PLZO" a "$W/in/one" -th
+u "--max-output=abc" "$PLZO" x --max-output=abc "$W/lzo/one.lzo"
+u "--max-output for a" "$PLZO" a --max-output=1M "$W/in/one"
+u "-o and --output-dir together" "$PLZO" a "$W/in/one" -o "$W/u1" --output-dir="$W/u2"
+u "-o with several inputs, not a directory" "$PLZO" a "$W/in/one" "$W/in/text.txt" -o "$W/u.lzo"
+u "list -o" "$PLZO" list "$W/lzo/one.lzo" -o "$W/u3"
+u "t --output-dir" "$PLZO" t "$W/lzo/one.lzo" --output-dir="$W/u3"
+u "--no-verify for x" "$PLZO" x --no-verify "$W/lzo/one.lzo" -o "$W/u4"
+u "--stats for list" "$PLZO" list --stats "$W/lzo/one.lzo"
+u "--json for bench" "$PLZO" bench --json "$W/in/one"
+u "--with-file for a" "$PLZO" a --with-file "$W/in/one"
+u "report --with-file without a file" "$PLZO" report --with-file
+u "report with two files" "$PLZO" report "$W/in/one" "$W/in/text.txt"
+u "report --output-dir" "$PLZO" report "$W/in/one" --output-dir="$W/u5"
+u "-r for a" "$PLZO" a -r 2 "$W/in/one"
+u "-r 0" "$PLZO" bench -r 0 "$W/in/one"
+u "--methods for a" "$PLZO" a --methods "$W/in/one"
+u "bench --methods with a level" "$PLZO" bench --methods -9 "$W/in/one"
+u "-9 for x" "$PLZO" x -9 "$W/lzo/one.lzo" -o "$W/u6"
+u "--crc32 for t" "$PLZO" t --crc32 "$W/lzo/one.lzo"
+u "--filter=0" "$PLZO" a --filter=0 "$W/in/one"
+u "--filter=17" "$PLZO" a --filter=17 "$W/in/one"
+u "-f for t" "$PLZO" t -f "$W/lzo/one.lzo"
+u "-n for info" "$PLZO" info -n "$W/in/one"
+u "--keep-corrupt for a" "$PLZO" a --keep-corrupt "$W/in/one"
+u "--clean-temps for t" "$PLZO" t --clean-temps "$W/lzo/one.lzo"
+u "--no-sync for list" "$PLZO" list --no-sync "$W/lzo/one.lzo"
+u "--estimate for a" "$PLZO" a --estimate "$W/in/one"
+u "selftest with a file" "$PLZO" selftest "$W/in/one"
+u "selftest -th 2" "$PLZO" selftest -th 2
+u "--cpu=avx2 (not in this build)" "$PLZO" selftest --cpu=avx2
+u "--cpu=bogus" "$PLZO" t --cpu=bogus "$W/lzo/one.lzo"
+u "--cpu plain, with a space" "$PLZO" t --cpu plain "$W/lzo/one.lzo"
+check "  and nothing was written by any of them" bash -c "! ls -d '$W'/u* '$W/in/one.lzo' 2>/dev/null | grep -q ."
+check "--cpu=plain, before or after the command: taken" bash -c "'$PLZO' --cpu=plain t -q '$W/lzo/one.lzo' && '$PLZO' t -q --cpu=plain '$W/lzo/one.lzo'"
+check "--cpu=avx2 names the path this build has" bash -c "'$PLZO' t --cpu=avx2 '$W/lzo/one.lzo' 2>&1 | grep -q 'it has: plain'"
+check "-- : a file that starts with a dash" bash -c "cp '$W/in/one' '$W/s/-dash' && cd '$W/s' && '$PLZO' a -q -- -dash && [ -e '$W/s/-dash.lzo' ]"
+
+echo "--- t, list, info, report, bench, selftest, --version"
+check "t: a line NAME: OK for each" bash -c "[ \$('$PLZO' t '$W'/lzo/*.lzo | grep -c ': OK ') -eq $n ]"
+check "t on what is not a .lzo: FAILED, rc 1" bash -c "'$PLZO' t '$W/in/text.txt' 2>&1 | grep -q 'FAILED: not a .lzo'; [ \$(rc '$PLZO' t '$W/in/text.txt') -eq 1 ]"
+check "list: the original's size" bash -c "'$PLZO' list '$W/lzo/text.txt.lzo' | grep -q \"original \$(stat -c %s '$W/in/text.txt') B\""
+check "info of a .lzo: the lzop header, the blocks, and that it extracts" bash -c "
+  '$PLZO' info '$W/lzo/block1.lzo' > '$W/s/i.txt' && grep -q 'format: lzop' '$W/s/i.txt' && grep -q 'method_name: LZO1X-1' '$W/s/i.txt' &&
+  grep -q 'blocks: 2' '$W/s/i.txt' && grep -q 'plzo: extracts it: 262145 B' '$W/s/i.txt'"
+check "info of another file: a's dry run, the size a writes" bash -c "
+  '$PLZO' info -9 '$W/in/text.txt' | grep -q \"\$(stat -c %s '$W/in/text.txt') B -> \$('$PLZO' a -n -9 --json '$W/in/text.txt' | head -1 | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"lzo_size\"])') B\""
+check "info of a damaged .lzo: the problem, rc 0 (it was read)" bash -c "
+  '$PLZO' info '$W/d/cut.txt.lzo' | grep -q 'unexpected end of file' && '$PLZO' info '$W/d/cut.txt.lzo' >/dev/null"
+check "report: the system, the file's facts, a link to a new issue" bash -c "
+  '$PLZO' report '$W/lzo/text.txt.lzo' > '$W/s/r.txt' && grep -q '^cpu_path: plain' '$W/s/r.txt' && grep -q 'crc32: ' '$W/s/r.txt' &&
+  grep -q 'https://github.com/YadeWira/plzo/issues/new?' '$W/s/r.txt'"
+check "  no folder names, no stored name, no contents" bash -c "
+  ! grep -q '$W' '$W/s/r.txt' && grep -q 'name: (8 B; contents not shown)' '$W/s/r.txt' && ! grep -q 'line 1 of' '$W/s/r.txt' &&
+  ! '$PLZO' report \"--max-output=1G\" '$W/in/text.txt' | grep -q '$W'"
+check "  -o: into a file, never over one; --with-file copies the file beside it" bash -c "
+  '$PLZO' report '$W/in/text.txt' -o '$W/s/rep.txt' --with-file >/dev/null && [ -s '$W/s/rep.txt' ] && cmp -s '$W/s/plzo-report-text.txt' '$W/in/text.txt' &&
+  [ \$(rc '$PLZO' report '$W/in/text.txt' -o '$W/s/rep.txt') -eq 1 ]"
+check "  without a file: the system part" bash -c "'$PLZO' report | grep -q '== No file'"
+check "bench: a, a --no-verify, write and x for each file" bash -c "
+  '$PLZO' bench -r 1 '$W/in/text.txt' '$W/lzo/random.lzo' > '$W/s/b.txt' && grep -q '  a --no-verify' '$W/s/b.txt' &&
+  grep -q '  write' '$W/s/b.txt' && [ \$(grep -c '^  x ' '$W/s/b.txt') -ge 2 ] && [ -z \"\$(ls -A '$W/in' | grep -v -x -F -f <(ls '$W/out'))\" ]"
+check "bench --methods: every method of the library" bash -c "'$PLZO' bench --methods -r 1 '$W/in/text.txt' | grep -q 'lzo2a_999'"
+check "selftest: 0 failures, digest FCDF3D01" bash -c "'$PLZO' selftest -q | grep -q '0 failures, digest FCDF3D01'"
+check "--version: the build, the target and the path" bash -c "
+  '$PLZO' --version > '$W/s/v.txt' && grep -q '^plzo ' '$W/s/v.txt' && grep -q '^target: ' '$W/s/v.txt' && grep -q '^cpu_path: plain' '$W/s/v.txt' &&
+  grep -q '^default_threads: ' '$W/s/v.txt'"
+
+echo "--- --stats, --json, and the end of a run that meets a bug"
+check "--stats: a line for each file, then the run" bash -c "
+  '$PLZO' a -n --stats '$W/in/text.txt' '$W/in/random' > '$W/s/st.txt' && [ \$(grep -c 'stats: ' '$W/s/st.txt') -eq 2 ] &&
+  grep -q 'verify .* beside it' '$W/s/st.txt' && grep -q '^plzo: 2 file(s)' '$W/s/st.txt'"
+check "--stats -q: the stats still, under each file's name" bash -c "'$PLZO' t -q --stats '$W/lzo/text.txt.lzo' | grep -q 'stats: '"
+check "--json: a, x, t, list, info: valid JSON a line, then the summary" bash -c "
+  for c in 'a -n' 'x -n' t list info; do
+    case \$c in 'a -n') f='$W/in/text.txt';; *) f='$W/lzo/text.txt.lzo';; esac
+    '$PLZO' \$c --json \"\$f\" '$W/in/one' -o '$W/s/jo/' 2>/dev/null > '$W/s/j.txt' || '$PLZO' \$c --json \"\$f\" '$W/in/one' 2>/dev/null > '$W/s/j.txt'
+    python3 -I -c 'import json,sys
+ls=[json.loads(l) for l in open(sys.argv[1])]
+assert \"summary\" in ls[-1] and ls[0][\"file\"]' '$W/s/j.txt' || exit 1
+  done"
+check "  the field names: original_size and lzo_size" bash -c "
+  '$PLZO' a -n --json '$W/in/text.txt' | head -1 | python3 -I -c 'import json,sys; o=json.load(sys.stdin); assert o[\"original_size\"]>0 and o[\"lzo_size\"]>0 and o[\"ok\"]'"
+check "  a failure: ok false and the error, on stderr too" bash -c "
+  '$PLZO' t --json '$W/d/bad.txt.lzo' 2>/dev/null | head -1 | python3 -I -c 'import json,sys; o=json.load(sys.stdin); assert not o[\"ok\"] and \"checksum\" in o[\"error\"]'"
+check "a bug (PLZO_TEST_CRASH=range): exit 3, and what to do about it" bash -c "
+  PLZO_TEST_CRASH=range '$PLZO' t '$W/lzo/one.lzo' 2> '$W/s/bug.txt'; [ \$? -eq 3 ] && grep -q 'This is a bug in plzo. Please run: plzo report' '$W/s/bug.txt'"
+check "  an access violation: exit 3 too" bash -c "PLZO_TEST_CRASH=access '$PLZO' t '$W/lzo/one.lzo' 2>/dev/null; [ \$? -eq 3 ]"
+check "a missing input among others: rc 1, the others go through" bash -c "
+  ! '$PLZO' a -q '$W/in/text.txt' '$W/nope' -o '$W/s/mi/' 2>/dev/null && [ -e '$W/s/mi/text.txt.lzo' ]"
+check "a directory as input: rc 1, says so" bash -c "'$PLZO' a '$W/in' 2>&1 | grep -q 'is a directory'"
+check "the output cannot be written (/dev/full): rc 1, says so" bash -c "
+  [ -e /dev/full ] || exit 0; '$PLZO' list '$W/lzo/text.txt.lzo' > /dev/full 2> '$W/s/full.txt'; r=\$?; [ \$r -eq 1 ] && grep -q 'could not write the output' '$W/s/full.txt'"
+
+echo "$cells cells, $failures failed"
+[ "$failures" -eq 0 ]

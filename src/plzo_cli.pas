@@ -1,453 +1,1347 @@
-{ plzo - command-line tool: lzop-compatible .lzo files, built on the plzo units.
+{ The plzo command: files to lzop's .lzo format and back, with the
+  pack-algorithm family's switches (doc/CLI.md). The machinery (durable
+  writes, signals, the committer, -th, Windows names) comes from PJA's
+  pjacli.pas (MIT, same author), stripped of JPEG.
+
+    plzo a [options] FILE...     compress:  notes.txt -> notes.txt.lzo (lzop's format)
+    plzo x [options] FILE...     extract:   notes.txt.lzo -> notes.txt
+    plzo list FILE...            what each .lzo holds
+    plzo t FILE...               test each .lzo: extract and verify, write nothing
+    plzo info FILE...            the structure of each file, and what plzo does with it
+    plzo report [FILE]           a bug report, and a link to open an issue with it
+    plzo bench FILE...           how fast this machine runs a, a --no-verify and x
+    plzo selftest                every method of the library, and the container
+    plzo --version               the build and the system
+
+  Nothing is written under an output's name unless it verified: `a` reads
+  its .lzo back and compares it with the input, `x` checks every checksum
+  the .lzo has. An existing output is only replaced with -f.
   SPDX-License-Identifier: MIT }
 program plzo_cli;
 
-{$mode objfpc}{$H+}
+{$I plzocli.inc}
+{$ifopt R-}{$fatal plzo_cli: range checks ($R+) are mandatory}{$endif}
+{$ifopt Q-}{$fatal plzo_cli: overflow checks ($Q+) are mandatory}{$endif}
 
 uses
-  {$IFDEF UNIX} BaseUnix, Unix, {$ENDIF}
-  {$IFDEF WINDOWS} Windows, {$ENDIF}
-  SysUtils, Classes, DateUtils, Math, plzo;
+  {$ifdef UNIX} cthreads, BaseUnix, {$endif}
+  {$ifdef MSWINDOWS} Windows, {$endif}
+  SysUtils, Classes, plzo, plzofs, plzothread, plzostage, plzoinfo, plzosysinfo, plzotool, plzoreport,
+  plzobench, plzoselftest, plzoconsole;
 
 const
-  VERSION = '0.1.0';
-  EXIT_OK = 0; EXIT_FILE = 1; EXIT_USAGE = 2; EXIT_BUG = 3;
+  { x refuses an original declared above this by default (--max-output) }
+  DEFAULT_MAX_OUTPUT = QWord(4) shl 30;
 
 type
-  { a stream that only counts what is written }
-  TCountStream = class(TStream)
-  public
-    Count: Int64;
-    function Write(const Buffer; Count_: Longint): Longint; override;
-    function Read(var Buffer; Count_: Longint): Longint; override;
-  end;
-
-function TCountStream.Write(const Buffer; Count_: Longint): Longint;
-begin
-  Inc(Count, Count_); Result := Count_;
-end;
-
-function TCountStream.Read(var Buffer; Count_: Longint): Longint;
-begin
-  Result := 0;
-end;
+  TCommand = (cmNone, cmCompress, cmExtract, cmList, cmTest, cmInfo, cmReport, cmBench, cmSelftest);
 
 var
-  optLevel: Integer = 3;
-  optForce, optStdout, optKeep, optCrc, optQuiet, optNoVerify: Boolean;
-  optFilter: Integer = 0;
-  optOut: string = '';
-  exitCode_: Integer = EXIT_OK;
+  command: TCommand;
+  inputs: TStringList;
+  outArg: string;
+  outDir: string;
+  force, keepCorrupt, dryRun, quiet, noVerify, cleanTemps: Boolean;
+  threads: Integer;
+  stats, jsonOut, withFile, methods: Boolean;
+  runs: Integer;
+  runsGiven, thGiven, maxGiven, lzoOptGiven, estimate: Boolean;
+  { a's options: -1..-9, --crc32, --filter }
+  level: Integer;
+  crc32, filterGiven: Boolean;
+  filter: Integer;
+  bugs: Integer;
+  bugFile: string;
+  maxOutput: QWord;
+  errors: Integer;
 
-procedure Fail(code: Integer; const msg: string);
+type
+  { One input: what it printed and whether it failed. Files are processed
+    in parallel, and their lines come out in the order of the inputs. }
+  TFileJob = record
+    name, outText, errText: string;
+    index: Integer;
+    failed, done, bug: Boolean;
+    node: TInfoNode;
+    errors: string;
+    inBytes, outBytes: Int64;
+    size: Int64;
+    deferred: Boolean;
+  end;
+  PFileJob = ^TFileJob;
+
+threadvar
+  CurJob: PFileJob;
+
+var
+  jobs: array of TFileJob;
+  args: array of string;
+
+{$ifdef MSWINDOWS}
+function CommandLineToArgvW(cmd: PWideChar; out n: Integer): PPWideChar; stdcall; external 'shell32.dll';
+
+{ the arguments in UTF-16, kept in UTF-8, the code page the program runs in }
+procedure ReadArgs;
+var w: PPWideChar; n, i: Integer;
 begin
-  WriteLn(StdErr, 'plzo: ', msg);
-  if code > exitCode_ then exitCode_ := code;
+  DefaultSystemCodePage := CP_UTF8;
+  DefaultFileSystemCodePage := CP_UTF8;
+  DefaultRTLFileSystemCodePage := CP_UTF8;
+  w := CommandLineToArgvW(GetCommandLineW, n);
+  args := nil;
+  SetLength(args, n);
+  for i := 0 to n - 1 do args[i] := UTF8Encode(UnicodeString(w[i]));
+  LocalFree(HLOCAL(w));
 end;
-
-procedure Usage;
+{ cmd and PowerShell pass *.txt as it is: an input with * or ? in its name
+  becomes the files that match, in order of name; one that matches nothing
+  stays, and fails as such }
+procedure ExpandWildcards;
+var all, found: TStringList; i: Integer; a, dir: string; sr: TUnicodeSearchRec;
 begin
-  WriteLn('plzo ', VERSION, ' - LZO compressor compatible with lzop (.lzo files), MIT license');
-  WriteLn;
-  WriteLn('usage: plzo <command> [options] files...');
-  WriteLn('  a  FILE...    compress FILE to FILE.lzo (same format as lzop)');
-  WriteLn('  x  FILE.lzo.. decompress');
-  WriteLn('  t  FILE.lzo.. test integrity');
-  WriteLn('  l  FILE.lzo.. list contents');
-  WriteLn('  bench FILE    speed and ratio of every LZO method');
-  WriteLn('  selftest      built-in round-trip test of every method');
-  WriteLn('  --version');
-  WriteLn('options:');
-  WriteLn('  -1 .. -9      level, as lzop (1: LZO1X-1(15), 2-6: LZO1X-1, 7-9: LZO1X-999); default 3');
-  WriteLn('  -o OUT        output file name (one input only)');
-  WriteLn('  -c            write to standard output');
-  WriteLn('  -f            overwrite existing files');
-  WriteLn('  -k            keep (do not delete) input files (default: kept)');
-  WriteLn('  --crc32       CRC-32 instead of Adler-32 checksums');
-  WriteLn('  --filter=N    byte delta filter, N = 1..16');
-  WriteLn('  --no-verify   do not decompress and compare before writing');
-  WriteLn('  -q            quiet');
-  WriteLn('exit codes: 0 ok, 1 file error, 2 usage error, 3 bug (please report it)');
-end;
-
-{ ---- durable writing: temporary file, flush to disk, rename without overwriting ---- }
-
-procedure SyncFile(fs: TFileStream);
-begin
-  {$IFDEF UNIX} fpfsync(fs.Handle); {$ENDIF}
-  {$IFDEF WINDOWS} FlushFileBuffers(fs.Handle); {$ENDIF}
-end;
-
-procedure SyncDir(const dir: string);
-{$IFDEF UNIX}
-var fd: cint;
-begin
-  fd := fpOpen(PChar(dir), O_RDONLY);
-  if fd >= 0 then begin fpfsync(fd); fpClose(fd); end;
-end;
-{$ELSE}
-begin
-end;
-{$ENDIF}
-
-function CommitFile(const tmp, dest: string): Boolean;
-begin
-  if FileExists(dest) then
-  begin
-    if not optForce then
-    begin
-      DeleteFile(tmp);
-      Fail(EXIT_FILE, dest + ': already exists (use -f to overwrite)');
-      exit(False);
+  all := TStringList.Create;
+  found := TStringList.Create;
+  for i := 0 to inputs.Count - 1 do begin
+    a := inputs[i];
+    if LastDelimiter('*?', a) <= LastDelimiter('\/:', a) then begin all.Add(a); Continue; end;
+    dir := Copy(a, 1, LastDelimiter('\/:', a));
+    found.Clear;
+    if FindFirst(UnicodeString(UTF8Decode(a)), faAnyFile, sr) = 0 then begin
+      repeat
+        if sr.Attr and faDirectory = 0 then found.Add(dir + UTF8Encode(sr.Name));
+      until FindNext(sr) <> 0;
+      FindClose(sr);
     end;
-    DeleteFile(dest);
+    if found.Count = 0 then all.Add(a)
+    else begin
+      found.Sort;
+      all.AddStrings(found);
+    end;
   end;
-  Result := RenameFile(tmp, dest);
-  if not Result then
-  begin
-    DeleteFile(tmp);
-    Fail(EXIT_FILE, dest + ': cannot rename temporary file');
-    exit;
-  end;
-  SyncDir(ExtractFileDir(ExpandFileName(dest)));
+  found.Free;
+  inputs.Free;
+  inputs := all;
 end;
-
-function TempName(const dest: string): string;
+{$else}
+procedure ReadArgs;
+var i: Integer;
 begin
-  Result := dest + '.plzo-tmp' + IntToStr(GetProcessID);
+  args := nil;
+  SetLength(args, ParamCount + 1);
+  for i := 0 to ParamCount do args[i] := ParamStr(i);
+end;
+{$endif}
+
+function ArgCount: Integer;
+begin Result := High(args); end;
+
+procedure Fail(const msg: string);
+begin
+  CurJob^.failed := True;
+  CurJob^.errText := CurJob^.errText + 'plzo: ' + msg + LineEnding;
+  if CurJob^.errors <> '' then CurJob^.errors := CurJob^.errors + '; ';
+  CurJob^.errors := CurJob^.errors + msg;
 end;
 
-{ ---- commands ---- }
+{ a warning: on stderr, not a failure }
+procedure Warn(const msg: string);
+begin
+  CurJob^.errText := CurJob^.errText + 'plzo: ' + msg + LineEnding;
+end;
 
-procedure CmdCompress(const fn: string);
-var
-  inS: TFileStream; mem, back: TMemoryStream; outS: TFileStream;
-  opt: TPlzoLzopOptions; info: TPlzoLzopInfo; rc: Integer; dest, tmp: string;
-  age: LongInt;
-  {$IFDEF UNIX} st: Stat; {$ENDIF}
+procedure Say(const line: string);
+begin
+  if jsonOut then Exit;
+  CurJob^.outText := CurJob^.outText + line + LineEnding;
+end;
+
+function JobNode: TInfoNode;
+begin
+  Result := CurJob^.node;
+end;
+
+{ an exception about the file or the system, not a bug in plzo }
+function NotABug(e: Exception): Boolean;
+begin
+  Result := (e is EInOutError) or (e is EStreamError) or (e is EOSError) or (e is EOutOfMemory);
+end;
+
+procedure OutputFailed(const why: string);
+begin
+  TextRec(Output).BufPos := 0;
+  InOutRes := 0;
+  Writeln(StdErr, 'plzo: could not write the output: ', why);
+end;
+
+procedure Finish(code: Integer);
 begin
   try
-    inS := TFileStream.Create(fn, fmOpenRead or fmShareDenyWrite);
+    Flush(Output);
   except
-    on E: Exception do begin Fail(EXIT_FILE, fn + ': ' + E.Message); exit; end;
+    on e: Exception do begin
+      OutputFailed(e.Message);
+      if code = 0 then code := 1;
+    end;
   end;
-  mem := TMemoryStream.Create; back := TMemoryStream.Create;
-  try
-    opt := PlzoLzopDefaults(optLevel);
-    if optCrc then opt.Checks := [lcCrc32D] else opt.Checks := [lcAdler32D];
-    opt.Filter := optFilter;
-    opt.Name := ExtractFileName(fn);
-    age := FileAge(fn);
-    if age <> -1 then opt.MTime := DateTimeToUnix(FileDateToDateTime(age), False);
-    {$IFDEF UNIX}
-    if FpStat(PChar(fn), st) = 0 then opt.Mode := st.st_mode;  { informational }
-    {$ENDIF}
-    rc := PlzoLzopWrite(inS, mem, opt);
-    if rc <> LZOP_OK then begin Fail(EXIT_BUG, fn + ': compression failed (' + PlzoLzopStrError(rc) + '). This is a bug, please report it.'); exit; end;
-    { verify before writing: decompress and compare }
-    if not optNoVerify then
-    begin
-      mem.Position := 0;
-      rc := PlzoLzopRead(mem, back, info);
-      inS.Position := 0;
-      if (rc <> LZOP_OK) or (back.Size <> inS.Size) then
-      begin Fail(EXIT_BUG, fn + ': verification failed. This is a bug, please report it.'); exit; end;
-      mem.Position := 0; back.Position := 0;
-      { compare with the original }
-      begin
-        inS.Position := 0;
-        with TMemoryStream.Create do
-        try
-          CopyFrom(inS, 0);
-          if (Size <> back.Size) or ((Size > 0) and not CompareMem(Memory, back.Memory, Size)) then
-          begin Fail(EXIT_BUG, fn + ': verification failed. This is a bug, please report it.'); exit; end;
-        finally
-          Free;
-        end;
-      end;
-    end;
-    if optStdout then
-    begin
-      with THandleStream.Create(StdOutputHandle) do
-      try mem.Position := 0; CopyFrom(mem, mem.Size); finally Free; end;
-      exit;
-    end;
-    if optOut <> '' then dest := optOut else dest := fn + '.lzo';
-    tmp := TempName(dest);
-    outS := TFileStream.Create(tmp, fmCreate);
-    try
-      mem.Position := 0; outS.CopyFrom(mem, mem.Size);
-      SyncFile(outS);
-    finally
-      outS.Free;
-    end;
-    if CommitFile(tmp, dest) and not optQuiet then
-      WriteLn(fn, ' -> ', dest, '  ', inS.Size, ' -> ', mem.Size,
-        Format('  (%.1f%%)', [100.0 * mem.Size / Max(1, inS.Size)]));
-  finally
-    inS.Free; mem.Free; back.Free;
-  end;
+  Halt(code);
 end;
 
-function StripLzo(const fn: string): string;
+procedure Usage(code: Integer);
 begin
-  if LowerCase(ExtractFileExt(fn)) = '.lzo' then Result := ChangeFileExt(fn, '')
-  else if LowerCase(ExtractFileExt(fn)) = '.tzo' then Result := ChangeFileExt(fn, '.tar')
-  else Result := fn + '.out';
+  Writeln('plzo ', PLZO_VERSION, ' - LZO compression in lzop''s .lzo format (MIT clean-room LZO)');
+  Writeln;
+  Writeln('usage: plzo a [options] FILE...    compress FILE to FILE.lzo (as lzop writes it)');
+  Writeln('       plzo x [options] FILE...    extract: x.lzo -> x, x.tzo -> x.tar');
+  Writeln('       plzo list FILE...           show what each .lzo holds');
+  Writeln('       plzo t FILE...              test each .lzo: extract and verify, write nothing');
+  Writeln('       plzo info FILE...           the structure of each file, and what plzo does with it');
+  Writeln('       plzo report [FILE] [-o REPORT.txt] [--with-file]');
+  Writeln('                                   a bug report (none of the file''s contents) and a link');
+  Writeln('                                   to open an issue with it');
+  Writeln('       plzo bench FILE... [-r N]   time a, a --no-verify and x (best of N runs);');
+  Writeln('                                   --methods: every LZO method of the library instead');
+  Writeln('       plzo selftest               every method of the library, and the container');
+  Writeln('       plzo --version, -V          the build and the system');
+  Writeln;
+  Writeln('  -1 .. -9             a: the level, as lzop: -1 LZO1X-1(15), -2..-6 LZO1X-1,');
+  Writeln('                       -7..-9 LZO1X-999 (default -3); --fast = -1, --best = -9');
+  Writeln('  --crc32              a: CRC-32 checksums instead of Adler-32 (as lzop --crc32)');
+  Writeln('  --filter=N           a: byte delta filter of stride N (1..16), as lzop');
+  Writeln('  -o PATH              output name (one input), or directory (ends in / or exists)');
+  Writeln('  --output-dir=DIR     output directory');
+  Writeln('  -f, --force          replace an existing output (only with something that verified)');
+  Writeln('  -th N, --threads=N   threads (default: the processors, up to 8): several files at once');
+  Writeln('  --max-output=SIZE    x, t: refuse an original above SIZE (4G; K/M/G; 0 = no limit)');
+  Writeln('  --keep-corrupt       x: keep output that does not verify as NAME.corrupt');
+  Writeln('  --no-verify          a: do not read the .lzo back to check it before writing');
+  Writeln('  --no-sync            do not wait for each output to reach the disk: faster,');
+  Writeln('                       but a power cut may leave it empty');
+  Writeln('  --clean-temps        delete the temporaries an interrupted run left where');
+  Writeln('                       this one writes (only plzo''s, old, of no live process)');
+  Writeln('  -n, --dry-run        do everything but write');
+  Writeln('  -q, --quiet          only errors');
+  Writeln('  --stats              a, x, t: where each file''s time went');
+  Writeln('  --json               a, x, t, info, list: a JSON object per file, then a summary');
+  Writeln('  -r N                 bench: runs of each, the best counts (default 3)');
+  Writeln('  --cpu=PATH           the decoder''s path: plain (the only one of this build)');
+  Writeln('  --                   the rest are files');
+  Writeln;
+  Writeln('exit status: 0 all went through, 1 a file failed, 2 usage error, 3 a bug in plzo');
+  Writeln('bugs: plzo report FILE, then ', ISSUES_URL);
+  Finish(code);
 end;
 
-procedure CmdDecompress(const fn: string; testOnly: Boolean);
-var
-  inS: TFileStream; outS: TStream; info: TPlzoLzopInfo; rc: Integer; dest, tmp: string;
+procedure UsageError(const msg: string);
 begin
-  try
-    inS := TFileStream.Create(fn, fmOpenRead or fmShareDenyWrite);
-  except
-    on E: Exception do begin Fail(EXIT_FILE, fn + ': ' + E.Message); exit; end;
-  end;
-  outS := nil; tmp := ''; dest := '';
-  try
-    if testOnly then outS := TCountStream.Create
-    else if optStdout then outS := THandleStream.Create(StdOutputHandle)
-    else
-    begin
-      if optOut <> '' then dest := optOut else dest := StripLzo(fn);
-      if FileExists(dest) and not optForce then
-      begin Fail(EXIT_FILE, dest + ': already exists (use -f to overwrite)'); exit; end;
-      tmp := TempName(dest);
-      outS := TFileStream.Create(tmp, fmCreate);
-    end;
-    rc := PlzoLzopRead(inS, outS, info);
-    if rc <> LZOP_OK then
-    begin
-      Fail(EXIT_FILE, fn + ': ' + PlzoLzopStrError(rc));
-      if tmp <> '' then begin FreeAndNil(outS); DeleteFile(tmp); end;
-      exit;
-    end;
-    if info.Warnings <> 0 then
-      WriteLn(StdErr, 'plzo: ', fn, ': warning: trailing data or several members');
-    if tmp <> '' then
-    begin
-      SyncFile(TFileStream(outS));
-      FreeAndNil(outS);
-      if CommitFile(tmp, dest) and not optQuiet then WriteLn(fn, ' -> ', dest);
-    end
-    else if testOnly and not optQuiet then WriteLn(fn, ': OK');
-  finally
-    outS.Free; inS.Free;
-  end;
+  Writeln(StdErr, 'plzo: ', msg);
+  Writeln(StdErr, 'plzo: see plzo --help');
+  Halt(2);
 end;
 
-procedure CmdList(const fn: string);
-var
-  inS: TFileStream; cnt: TCountStream; info: TPlzoLzopInfo; rc: Integer; meth: string;
+function ParseSize(s: string; out v: QWord): Boolean;
+var mult: QWord; n: QWord; c: Char;
 begin
-  try
-    inS := TFileStream.Create(fn, fmOpenRead or fmShareDenyWrite);
-  except
-    on E: Exception do begin Fail(EXIT_FILE, fn + ': ' + E.Message); exit; end;
+  Result := False;
+  if s = '' then Exit;
+  mult := 1;
+  c := UpCase(s[Length(s)]);
+  case c of
+    'K': mult := QWord(1) shl 10;
+    'M': mult := QWord(1) shl 20;
+    'G': mult := QWord(1) shl 30;
   end;
-  cnt := TCountStream.Create;
-  try
-    rc := PlzoLzopRead(inS, cnt, info);
-    if rc <> LZOP_OK then begin Fail(EXIT_FILE, fn + ': ' + PlzoLzopStrError(rc)); exit; end;
-    case info.Header.method of
-      1: meth := 'LZO1X-1';
-      2: meth := 'LZO1X-1(15)';
-      3: meth := 'LZO1X-999/' + IntToStr(info.Header.level);
-    else meth := 'method ' + IntToStr(info.Header.method);
-    end;
-    WriteLn(Format('%-14s %12d %12d %6.1f%%  %s  %s', [meth, inS.Size, cnt.Count,
-      100.0 * inS.Size / Max(1, cnt.Count), FormatDateTime('yyyy-mm-dd hh:nn',
-      UnixToDateTime(info.Header.mtime, False)), fn]));
-  finally
-    cnt.Free; inS.Free;
-  end;
+  if mult > 1 then Delete(s, Length(s), 1);
+  if not TryStrToQWord(s, n) then Exit;
+  if (n > 0) and (n > High(QWord) div mult) then Exit;
+  v := n * mult;
+  Result := True;
 end;
 
-{ ---- bench and selftest ---- }
-
-const
-  ALLM: array[0..24] of record m: TPlzoMethod; lv: Integer; end = (
-    (m: pm1X_1; lv: 0), (m: pm1X_1_11; lv: 0), (m: pm1X_1_12; lv: 0), (m: pm1X_1_15; lv: 0),
-    (m: pm1X_999; lv: 1), (m: pm1X_999; lv: 5), (m: pm1X_999; lv: 8), (m: pm1X_999; lv: 9),
-    (m: pm1Y_1; lv: 0), (m: pm1Y_999; lv: 8),
-    (m: pm1B; lv: 1), (m: pm1B; lv: 9), (m: pm1B; lv: 99), (m: pm1B; lv: 999),
-    (m: pm1C; lv: 1), (m: pm1C; lv: 9), (m: pm1C; lv: 99), (m: pm1C_999; lv: 0),
-    (m: pm1; lv: 0), (m: pm1_99; lv: 0), (m: pm1A; lv: 0), (m: pm1A_99; lv: 0),
-    (m: pm1F_1; lv: 0), (m: pm1F_999; lv: 0), (m: pm2A_999; lv: 0));
-
-procedure CmdBench(const fn: string);
-var
-  data, comp, back: array of Byte; n, cl, ol: SizeUInt; k, rc, reps, r: Integer;
-  t0, tc, td: QWord; ms: TMemoryStream;
+function CommandIndex: Integer;
 begin
-  ms := TMemoryStream.Create;
-  try
-    try ms.LoadFromFile(fn) except on E: Exception do begin Fail(EXIT_FILE, fn + ': ' + E.Message); exit; end; end;
-    n := ms.Size; SetLength(data, n + 1); if n > 0 then Move(ms.Memory^, data[0], n);
-  finally
-    ms.Free;
-  end;
-  SetLength(comp, PlzoCompressBound(n)); SetLength(back, n + 1);
-  WriteLn(Format('%-14s %10s %8s %10s %10s', ['method', 'size', 'ratio', 'comp MB/s', 'dec MB/s']));
-  for k := 0 to High(ALLM) do
+  Result := 1;
+  while (Result < ArgCount) and (Copy(args[Result], 1, 6) = '--cpu=') do Inc(Result);
+end;
+
+{ --cpu=PATH: this build has the plain path alone }
+procedure CheckCpu(const v: string);
+begin
+  if LowerCase(v) = CPU_PATH then Exit;
+  if (LowerCase(v) = 'sse41') or (LowerCase(v) = 'avx2') or (LowerCase(v) = 'asm') or (LowerCase(v) = 'x64') then
+    UsageError('--cpu=' + v + ': this build does not have it; it has: ' + CPU_PATH +
+               ' (the Pascal build has no assembly decoder)');
+  UsageError('--cpu: plain, not "' + v + '"');
+end;
+
+procedure CpuSpaced(next: Integer);
+begin
+  if next <= ArgCount then UsageError('"--cpu ' + args[next] + '": write --cpu=' + args[next])
+  else UsageError('--cpu needs a path: --cpu=plain');
+end;
+
+procedure ParseArgs;
+var i: Integer; a, v: string; n: Integer; onlyFiles: Boolean;
+
+  function NextValue: string;
   begin
-    reps := 1; if n < 8 shl 20 then reps := Max(1, (8 shl 20) div Max(1, n));
-    if ALLM[k].lv >= 5 then reps := 1;
-    t0 := GetTickCount64;
-    for r := 1 to reps do
-    begin
-      cl := Length(comp);
-      rc := PlzoCompress(ALLM[k].m, @data[0], n, @comp[0], cl, ALLM[k].lv);
-    end;
-    tc := GetTickCount64 - t0;
-    if rc <> PLZO_OK then begin Fail(EXIT_BUG, PlzoMethodName(ALLM[k].m, ALLM[k].lv) + ': error ' + IntToStr(rc)); continue; end;
-    t0 := GetTickCount64;
-    for r := 1 to reps * 4 do
-    begin
-      ol := n;
-      rc := PlzoDecode(PlzoMethodVariant(ALLM[k].m), @comp[0], cl, @back[0], ol);
-    end;
-    td := GetTickCount64 - t0;
-    if (rc <> PLZO_OK) or (ol <> n) or ((n > 0) and not CompareMem(@data[0], @back[0], n)) then
-      Fail(EXIT_BUG, PlzoMethodName(ALLM[k].m, ALLM[k].lv) + ': round trip failed. This is a bug, please report it.');
-    WriteLn(Format('%-14s %10d %7.2f%% %10.1f %10.1f', [PlzoMethodName(ALLM[k].m, ALLM[k].lv), cl,
-      100.0 * cl / Max(1, n), n * reps / 1e6 / Max(0.001, tc / 1000), n * reps * 4 / 1e6 / Max(0.001, td / 1000)]));
+    if i >= ArgCount then UsageError(a + ' needs a value');
+    Inc(i);
+    Result := args[i];
   end;
-end;
 
-{ same generator and digest as tests/selftest.c, so builds can be compared }
-var rs: LongWord;
-function Rnd: LongWord;
 begin
-  rs := rs xor (rs shl 13); rs := rs xor (rs shr 17); rs := rs xor (rs shl 5); Result := rs;
-end;
-
-procedure Gen(d: PByte; n: SizeUInt; kind: Integer);
-var i: SizeUInt;
-begin
-  if n = 0 then exit;
-  for i := 0 to n - 1 do
-    case kind of
-      0: d[i] := Byte(Rnd);
-      1: if (i > 40) and (Rnd mod 4 <> 0) then d[i] := d[i - 1 - Rnd mod 40] else d[i] := Byte(Rnd mod 26 + Ord('a'));
-      2: d[i] := Byte(i div 300);
-    else
-      if (i > 20000) and (Rnd mod 8 <> 0) then d[i] := d[i - 10000 - Rnd mod 9000] else d[i] := Byte(Rnd mod 7);
-    end;
-end;
-
-procedure CmdSelftest;
-const
-  SIZES: array[0..8] of SizeUInt = (0, 1, 5, 31, 32, 100, 4096, 70000, 200000);
-  { methods in the order of tests/selftest.c }
-  B1: array[0..3] of TPlzoMethod = (pm1X_1, pm1X_1_11, pm1X_1_12, pm1X_1_15);
-  LB: array[0..10] of Integer = (1, 2, 3, 4, 5, 6, 7, 8, 9, 99, 999);
-  LC: array[0..9] of Integer = (1, 2, 3, 4, 5, 6, 7, 8, 9, 99);
-var
-  inb, cb, ob: array of Byte; id, kind, si, rc, rd, runs, fails, lv: Integer;
-  n, cl, ol: SizeUInt; m: TPlzoMethod; dg, digest: LongWord;
-begin
-  SetLength(inb, 200000); SetLength(cb, PlzoCompressBound(200000)); SetLength(ob, 200064);
-  digest := 1; runs := 0; fails := 0;
-  for id := 0 to 43 do
-  begin
-    lv := 0;
-    case id of
-      0..3: m := B1[id];
-      4: m := pm1Y_1;
-      5..13: begin m := pm1X_999; lv := id - 4; end;
-      14: begin m := pm1Y_999; lv := 8; end;
-      15: m := pm1C_999;
-      16: m := pm2A_999;
-      17..27: begin m := pm1B; lv := LB[id - 17]; end;
-      28..37: begin m := pm1C; lv := LC[id - 28]; end;
-      38: m := pm1; 39: m := pm1_99; 40: m := pm1A; 41: m := pm1A_99;
-      42: m := pm1F_1;
-    else m := pm1F_999;
-    end;
-    dg := 1;
-    for kind := 0 to 3 do
-      for si := 0 to High(SIZES) do
-      begin
-        n := SIZES[si]; cl := Length(cb); ol := n;
-        rs := LongWord(2463534242 + kind * 977 + si * 31);
-        Gen(@inb[0], n, kind);
-        rc := PlzoCompress(m, @inb[0], n, @cb[0], cl, lv);
-        rd := PlzoDecode(PlzoMethodVariant(m), @cb[0], cl, @ob[0], ol);
-        Inc(runs);
-        if (rc <> 0) or (rd <> 0) or (ol <> n) or ((n > 0) and not CompareMem(@inb[0], @ob[0], n)) then
-        begin
-          Inc(fails); WriteLn('FAIL ', PlzoMethodName(m, lv), ' kind=', kind, ' n=', n, ' rc=', rc, ' drc=', rd);
-        end;
-        dg := PlzoCrc32(dg, @cb[0], cl);
-      end;
-    if not optQuiet then WriteLn(Format('%-14s %.8x', [PlzoMethodName(m, lv), dg]));
-    digest := PlzoCrc32(digest, @dg, 4);
-  end;
-  WriteLn(Format('selftest: %d runs, %d failures, digest %.8x', [runs, fails, digest]));
-  if fails > 0 then Fail(EXIT_BUG, 'selftest failed. This is a bug, please report it.');
-end;
-
-{ ---- main ---- }
-
-var
-  cmd, a: string;
-  files: TStringList;
-  i: Integer;
-begin
-  if ParamCount = 0 then begin Usage; Halt(EXIT_USAGE); end;
-  cmd := ParamStr(1);
-  if (cmd = '--version') or (cmd = '-V') then
-  begin
-    WriteLn('plzo ', VERSION, ' (LZO 2.10 compatible; MIT license)');
-    Halt(EXIT_OK);
-  end;
-  if (cmd = '-h') or (cmd = '--help') or (cmd = 'help') then begin Usage; Halt(EXIT_OK); end;
-  files := TStringList.Create;
-  i := 2;
-  while i <= ParamCount do
-  begin
-    a := ParamStr(i);
-    if (Length(a) = 2) and (a[1] = '-') and (a[2] in ['1'..'9']) then optLevel := Ord(a[2]) - Ord('0')
-    else if a = '-f' then optForce := True
-    else if a = '-c' then optStdout := True
-    else if a = '-k' then optKeep := True
-    else if a = '-q' then optQuiet := True
-    else if a = '--crc32' then optCrc := True
-    else if a = '--no-verify' then optNoVerify := True
-    else if Copy(a, 1, 9) = '--filter=' then
-    begin
-      optFilter := StrToIntDef(Copy(a, 10, 3), -1);
-      if (optFilter < 1) or (optFilter > 16) then begin Fail(EXIT_USAGE, 'bad --filter value'); Halt(EXIT_USAGE); end;
-    end
-    else if a = '-o' then
-    begin
-      Inc(i); if i > ParamCount then begin Fail(EXIT_USAGE, '-o needs a file name'); Halt(EXIT_USAGE); end;
-      optOut := ParamStr(i);
-    end
-    else if (a <> '') and (a[1] = '-') then begin Fail(EXIT_USAGE, 'unknown option ' + a); Halt(EXIT_USAGE); end
-    else files.Add(a);
+  command := cmNone; inputs := TStringList.Create;
+  outArg := ''; outDir := ''; force := False; keepCorrupt := False; dryRun := False; quiet := False;
+  noVerify := False; cleanTemps := False; estimate := False;
+  stats := False; jsonOut := False; withFile := False; methods := False; runs := 3; runsGiven := False;
+  thGiven := False; maxGiven := False; lzoOptGiven := False;
+  level := 3; crc32 := False; filterGiven := False; filter := 0;
+  threads := DefaultThreads;
+  maxOutput := DEFAULT_MAX_OUTPUT;
+  ReadArgs;
+  SetupStdText;
+  if ArgCount = 0 then Usage(2);
+  i := 1;
+  while (i < ArgCount) and (Copy(args[i], 1, 6) = '--cpu=') do begin
+    CheckCpu(Copy(args[i], 7, MaxInt));
     Inc(i);
   end;
-  if (optOut <> '') and (files.Count > 1) then begin Fail(EXIT_USAGE, '-o works with one input file only'); Halt(EXIT_USAGE); end;
+  a := args[i];
+  if a = '--cpu' then CpuSpaced(i + 1);
+  if Copy(a, 1, 6) = '--cpu=' then begin CheckCpu(Copy(a, 7, MaxInt)); UsageError('--cpu: and the command?'); end;
+  if (a = '-h') or (a = '--help') then Usage(0);
+  if (a = '--version') or (a = '-V') then begin
+    Writeln('plzo ', PLZO_VERSION);
+    Write(SystemText(False));
+    Finish(0);
+  end;
+  if a = 'a' then command := cmCompress
+  else if a = 'x' then command := cmExtract
+  else if a = 'list' then command := cmList
+  else if a = 't' then command := cmTest
+  else if a = 'info' then command := cmInfo
+  else if a = 'report' then command := cmReport
+  else if a = 'bench' then command := cmBench
+  else if a = 'selftest' then command := cmSelftest
+  else UsageError('unknown command "' + a + '": a, x, list, t, info, report, bench or selftest');
+  onlyFiles := False;
+  i := i + 1;
+  while i <= ArgCount do begin
+    a := args[i];
+    if onlyFiles or (a = '') or (a[1] <> '-') or (a = '-') then inputs.Add(a)
+    else if a = '--' then onlyFiles := True
+    else if a = '--cpu' then CpuSpaced(i + 1)
+    else if (a = '-h') or (a = '--help') then Usage(0)
+    else if a = '-o' then outArg := NextValue
+    else if Copy(a, 1, 13) = '--output-dir=' then begin
+      outDir := Copy(a, 14, MaxInt);
+      if outDir = '' then UsageError('--output-dir= needs a directory');
+    end
+    else if (a = '-f') or (a = '--force') then force := True
+    else if (a = '-n') or (a = '--dry-run') then dryRun := True
+    else if (a = '-q') or (a = '--quiet') then quiet := True
+    else if a = '--keep-corrupt' then keepCorrupt := True
+    else if a = '--no-verify' then noVerify := True
+    else if a = '--clean-temps' then cleanTemps := True
+    else if a = '--no-sync' then SyncToDisk := False
+    else if a = '--stats' then stats := True
+    else if a = '--json' then jsonOut := True
+    else if a = '--with-file' then withFile := True
+    else if a = '--methods' then methods := True
+    else if a = '--estimate' then estimate := True
+    else if (Length(a) = 2) and (a[2] in ['1'..'9']) then begin level := Ord(a[2]) - Ord('0'); lzoOptGiven := True; end
+    else if a = '--fast' then begin level := 1; lzoOptGiven := True; end
+    else if a = '--best' then begin level := 9; lzoOptGiven := True; end
+    else if a = '--crc32' then begin crc32 := True; lzoOptGiven := True; end
+    else if Copy(a, 1, 9) = '--filter=' then begin
+      v := Copy(a, 10, MaxInt);
+      if not TryStrToInt(v, n) or (n < 1) or (n > 16) then UsageError('--filter: a number from 1 to 16, not "' + v + '"');
+      filter := n; filterGiven := True; lzoOptGiven := True;
+    end
+    else if a = '--filter' then UsageError('--filter needs a stride: --filter=N, N from 1 to 16')
+    else if Copy(a, 1, 6) = '--cpu=' then CheckCpu(Copy(a, 7, MaxInt))
+    else if a = '-r' then begin
+      v := NextValue;
+      if not TryStrToInt(v, n) or (n < 1) or (n > 1000) then UsageError('-r: a number from 1 to 1000, not "' + v + '"');
+      runs := n;
+      runsGiven := True;
+    end else if (a = '-th') or (Copy(a, 1, 10) = '--threads=') then begin
+      if a = '-th' then v := NextValue else v := Copy(a, 11, MaxInt);
+      if not TryStrToInt(v, n) or (n < 1) or (n > 64) then UsageError('threads: a number from 1 to 64, not "' + v + '"');
+      threads := n;
+      thGiven := True;
+    end else if Copy(a, 1, 13) = '--max-output=' then begin
+      if not ParseSize(Copy(a, 14, MaxInt), maxOutput) then
+        UsageError('--max-output: a size like 256M, 4G or 0, not "' + Copy(a, 14, MaxInt) + '"');
+      if maxOutput = 0 then maxOutput := High(QWord);
+      maxGiven := True;
+    end
+    else if Copy(a, 1, 3) = '-th' then UsageError('"' + a + '": write -th ' + Copy(a, 4, MaxInt))
+    else UsageError('unknown option "' + a + '"');
+    Inc(i);
+  end;
+  {$ifdef MSWINDOWS} ExpandWildcards; {$endif}
+  if (inputs.Count = 0) and not (command in [cmReport, cmSelftest]) then UsageError('no input files');
+  if (outArg <> '') and (outDir <> '') then UsageError('-o and --output-dir together');
+  if (command in [cmList, cmTest, cmInfo, cmBench, cmSelftest]) and ((outArg <> '') or (outDir <> '')) then
+    UsageError(args[CommandIndex] + ' writes nothing');
+  if noVerify and (command <> cmCompress) then UsageError('--no-verify is for a');
+  if stats and not (command in [cmCompress, cmExtract, cmTest]) then UsageError('--stats is for a, x and t');
+  if jsonOut and not (command in [cmCompress, cmExtract, cmTest, cmInfo, cmList]) then
+    UsageError('--json is for a, x, t, info and list');
+  if withFile and (command <> cmReport) then UsageError('--with-file is for report');
+  if withFile and (inputs.Count = 0) then UsageError('--with-file copies the FILE of the report: give one');
+  if estimate and (command <> cmInfo) then UsageError('--estimate is for info');
+  if runsGiven and (command <> cmBench) then UsageError('-r is for bench');
+  if methods and (command <> cmBench) then UsageError('--methods is for bench');
+  if lzoOptGiven and not (command in [cmCompress, cmInfo, cmReport, cmBench]) then
+    UsageError('-1 .. -9, --fast, --best, --crc32 and --filter are for a (and info, report and bench, which do as a)');
+  if lzoOptGiven and methods then UsageError('bench --methods runs every method: no level');
+  if maxGiven and not (command in [cmExtract, cmTest, cmInfo, cmReport]) then
+    UsageError('--max-output is for x and t (and info and report, which do as x)');
+  if (command in [cmList, cmTest, cmInfo, cmReport, cmBench, cmSelftest]) and (force or dryRun or keepCorrupt) then
+    UsageError('-f, -n and --keep-corrupt are for a and x');
+  if keepCorrupt and (command <> cmExtract) then UsageError('--keep-corrupt is for x');
+  if (cleanTemps or not SyncToDisk) and (command in [cmList, cmTest, cmInfo, cmSelftest]) then
+    UsageError(args[CommandIndex] + ' writes nothing');
+  if cleanTemps and not (command in [cmCompress, cmExtract]) then UsageError('--clean-temps is for a and x');
+  if (command = cmReport) and (outDir <> '') then UsageError('report: -o names the report');
+  if (command = cmReport) and (inputs.Count > 1) then UsageError('report takes one file');
+  if (command = cmSelftest) and (inputs.Count > 0) then UsageError('selftest takes no files: its data is generated');
+  if (command = cmSelftest) and thGiven then UsageError('selftest runs on one thread (and the check''s)');
+end;
+
+{ what a writes: the level and options asked for }
+function BaseOptions: TPlzoLzopOptions;
+begin
+  Result := PlzoLzopDefaults(level);
+  if crc32 then begin
+    { as lzop --crc32: the blocks' check and the header's }
+    Result.Checks := [lcCrc32D];
+    Result.HeaderCrc32 := True;
+  end;
+  if filterGiven then Result.Filter := filter;
+end;
+
+function EndsWithSeparator(const s: string): Boolean;
+begin
+  Result := (s <> '') and ((s[Length(s)] = '/') or (s[Length(s)] = DirectorySeparator));
+end;
+
+function OutputIsName: Boolean;
+begin
+  Result := (outArg <> '') and not (DirectoryExists(outArg) or EndsWithSeparator(outArg));
+end;
+
+function OutputPath(const input, name: string): string;
+var dir: string;
+begin
+  dir := outDir;
+  if outArg <> '' then begin
+    if DirectoryExists(outArg) or EndsWithSeparator(outArg) then dir := outArg
+    else Exit(outArg);
+  end;
+  if dir = '' then Result := ExtractFilePath(input) + name
+  else Result := IncludeTrailingPathDelimiter(dir) + name;
+end;
+
+function Human(n: QWord): string;
+begin
+  Result := HumanSize(n);
+end;
+
+var
+  outKeys, inKeys: TStringList;
+  claimLock: TRTLCriticalSection;
+
+function PathKey(const p: string): string;
+begin
+  Result := ExpandFileName(p);
+  {$ifdef MSWINDOWS} Result := UTF8Encode(WideLowerCase(UTF8Decode(Result))); {$endif}
+end;
+
+function NewKeyList: TStringList;
+begin
+  Result := TStringList.Create;
+  Result.CaseSensitive := True;
+  Result.UseLocale := False;
+  Result.Duplicates := dupAccept;
+  Result.Sorted := True;
+end;
+
+{ a and b are one file (Unix: the same device and inode, through links) }
+function SameFileAs(const a, b: string): Boolean;
+{$ifdef UNIX} var sa, sb: Stat; {$endif}
+begin
+  {$ifdef UNIX}
+  Result := (fpStat(a, sa) = 0) and (fpStat(b, sb) = 0) and
+            (sa.st_dev = sb.st_dev) and (sa.st_ino = sb.st_ino);
+  {$else}
+  Result := False;
+  {$endif}
+end;
+
+{ Takes path as the output of the current job; False, and the job failed,
+  if it is another job's output, an input of the run, or its own input
+  (with or without -f: `plzo a -f x -o x` must not replace x with its
+  .lzo; on Unix a link to the input counts as the input) }
+function Claim(const path: string): Boolean;
+var key: string; i, j, k: Integer;
+begin
+  key := PathKey(path); k := CurJob^.index;
+  Result := False;
+  EnterCriticalSection(claimLock);
   try
-    if cmd = 'selftest' then CmdSelftest
+    if outKeys.Find(key, i) then begin
+      j := PtrInt(outKeys.Objects[i]);
+      if j <> k then begin Fail(path + ': also the output of ' + jobs[j].name + ' in this run'); Exit; end;
+      Exit(True);
+    end;
+    if inKeys.Find(key, i) then begin
+      while (i > 0) and (inKeys[i - 1] = key) do Dec(i);
+      while (i < inKeys.Count) and (inKeys[i] = key) do begin
+        if PtrInt(inKeys.Objects[i]) = k then Fail(path + ': is the input itself')
+        else Fail(path + ': also an input of this run');
+        Exit;
+      end;
+    end;
+    if SameFileAs(path, jobs[k].name) then begin Fail(path + ': is the input itself (a link to it)'); Exit; end;
+    outKeys.AddObject(key, TObject(PtrInt(k)));
+    Result := True;
+  finally
+    LeaveCriticalSection(claimLock);
+  end;
+end;
+
+function Exists(const path: string): Boolean;
+{$ifdef UNIX} var st: Stat; {$endif}
+begin
+  {$ifdef UNIX}
+  Result := fpLstat(path, st) = 0;
+  {$else}
+  Result := FileExists(path) or DirectoryExists(path);
+  {$endif}
+end;
+
+function SaveCheck(const path: string): Boolean;
+var note: string;
+begin
+  Result := False;
+  if not Claim(path) then Exit;
+  note := CheckLeftovers(path, cleanTemps and not dryRun);
+  if note <> '' then Warn(note);
+  if not force and Exists(path) then begin
+    Fail(path + ': already exists (-f to replace it)');
+    Exit;
+  end;
+  Result := True;
+end;
+
+{ the temporary for path; nil (and the job failed) if it cannot be made }
+function SaveBegin(const path: string): TOutFile;
+var r: TFsResult;
+begin
+  r := OutBegin(path, Result);
+  if not r.Ok then begin
+    Fail(path + ': could not write it: ' + r.Message);
+    Result := nil;
+  end;
+end;
+
+{ flushed, given mode and time (x), and its name }
+function SaveCommit(o: TOutFile; mtime: Int64; mode: LongInt): Boolean;
+var r: TFsResult; path: string; was: TStage;
+begin
+  path := o.path;
+  was := StageEnter(stWrite);
+  r := OutCommit(o, force, mtime, mode);
+  StageEnter(was);
+  Result := False;
+  if r.error = feNotSynced then begin
+    Fail(path + ': written, but its directory could not be flushed to the disk: ' + r.Message);
+    Exit;
+  end;
+  if not r.Ok then begin
+    if r.code = {$ifdef MSWINDOWS} ERROR_FILE_EXISTS {$else} ESysEEXIST {$endif} then
+      Fail(path + ': already exists (-f to replace it)')
+    else Fail(path + ': could not write it: ' + r.Message);
+    Exit;
+  end;
+  Result := True;
+end;
+
+threadvar
+  { the time of the file's check, beside it, and its blocks (--stats) }
+  statVerify: Double;
+  statBlocks: Int64;
+
+{ --stats: where the file's time went }
+procedure StatsOf;
+var t: TStageTimes; st: TStage; o: TInfoNode; line: string; total: Double; th: Integer;
+begin
+  if not stats then Exit;
+  t := StageTimes;
+  o := JobNode.Obj('stats');
+  line := '';
+  total := 0;
+  for st := Low(TStage) to High(TStage) do
+    if (t[st] > 0) and (st <> stVerify) then begin
+      total := total + t[st];
+      o.Fixed(STAGE_NAMES[st] + '_ms', t[st] * 1000, 3);
+      if line <> '' then line := line + ', ';
+      line := line + STAGE_NAMES[st] + ' ' + DotNumber(t[st] * 1000, 2) + ' ms';
+    end;
+  th := 1;
+  if statVerify >= 0 then begin
+    th := 2;
+    o.Fixed('verify_ms', statVerify * 1000, 3);
+    line := line + '; verify ' + DotNumber(statVerify * 1000, 2) + ' ms beside it';
+  end;
+  o.Fixed('total_ms', total * 1000, 3);
+  o.Num('threads', th);
+  o.Num('blocks', statBlocks);
+  if not jsonOut and quiet then CurJob^.outText := CurJob^.outText + CurJob^.name + ':' + LineEnding;
+  if not jsonOut then
+    CurJob^.outText := CurJob^.outText + '  stats: ' + line + '; total ' + DotNumber(total * 1000, 2) + ' ms; ' +
+                       IntToStr(th) + ' thread(s), ' + IntToStr(statBlocks) + ' block(s)' + LineEnding;
+end;
+
+{ ---------- the committer (from PJA 0.9.7): the flush and rename of each
+  output on a thread of its own, while the worker goes on; the job's line
+  comes out once its write is done, in the same order ---------- }
+type
+  TDoneKind = (dkCompress, dkExtract);
+  TPending = record
+    k: Integer;
+    kind: TDoneKind;
+    f, note: string;
+    o: TOutFile;
+    origLen, lzoLen, mtime: Int64;
+    mode: LongInt;
+  end;
+  TCommitter = class(TJoinThread)
+    procedure Execute; override;
+  end;
+
+const
+  MAX_PENDING = 8;
+
+var
+  asyncCommit: Boolean = False;
+  pend: array[0..MAX_PENDING - 1] of TPending;
+  pendHead, pendCount: Integer;
+  pendStop: Boolean;
+  pendLock: TRTLCriticalSection;
+  pendWake, pendRoom: PRTLEvent;
+  committer: TCommitter = nil;
+
+procedure FinishJob(k: Integer); forward;
+
+procedure CompressDone(const f, path: string; origLen, lzoLen: Int64);
+begin
+  CurJob^.outBytes := lzoLen;
+  JobNode.Str('output', path);
+  JobNode.Num('original_size', origLen);
+  JobNode.Num('lzo_size', lzoLen);
+  if origLen > 0 then JobNode.Fixed('ratio_percent', 100 * lzoLen / origLen);
+  JobNode.Num('level', level);
+  if not quiet then begin
+    if origLen > 0 then
+      Say(f + ' -> ' + path + '  ' + Human(origLen) + ' -> ' + Human(lzoLen) + Format('  %s%%', [DotNumber(100 * lzoLen / origLen, 2)]))
+    else Say(f + ' -> ' + path + '  ' + Human(origLen) + ' -> ' + Human(lzoLen));
+  end;
+end;
+
+procedure ExtractDone(const f, path: string; origLen, lzoLen: Int64);
+begin
+  CurJob^.outBytes := origLen;
+  JobNode.Str('output', path);
+  JobNode.Num('original_size', origLen);
+  JobNode.Num('lzo_size', lzoLen);
+  if not quiet then Say(f + ' -> ' + path + '  ' + Human(origLen));
+end;
+
+procedure Defer(kind: TDoneKind; const f: string; o: TOutFile; origLen, lzoLen, mtime: Int64; mode: LongInt);
+var i: Integer;
+begin
+  CurJob^.deferred := True;
+  repeat
+    EnterCriticalSection(pendLock);
+    if pendCount < MAX_PENDING then begin
+      i := (pendHead + pendCount) mod MAX_PENDING;
+      pend[i].k := CurJob^.index; pend[i].kind := kind;
+      pend[i].f := f; pend[i].o := o;
+      pend[i].origLen := origLen; pend[i].lzoLen := lzoLen; pend[i].mtime := mtime; pend[i].mode := mode;
+      Inc(pendCount);
+      LeaveCriticalSection(pendLock);
+      RTLEventSetEvent(pendWake);
+      Exit;
+    end;
+    LeaveCriticalSection(pendLock);
+    RTLEventWaitFor(pendRoom, 50);
+  until False;
+end;
+
+procedure TCommitter.Execute;
+var p: TPending; have: Boolean; path: string;
+begin
+  SetupStdText;
+  repeat
+    EnterCriticalSection(pendLock);
+    have := pendCount > 0;
+    if have then begin
+      p := pend[pendHead];
+      pend[pendHead].o := nil;
+      pendHead := (pendHead + 1) mod MAX_PENDING;
+      Dec(pendCount);
+    end;
+    LeaveCriticalSection(pendLock);
+    if not have then begin
+      if pendStop then Break;
+      RTLEventWaitFor(pendWake, 50);
+      Continue;
+    end;
+    RTLEventSetEvent(pendRoom);
+    CurJob := @jobs[p.k];
+    try
+      path := p.o.path;
+      if SaveCommit(p.o, p.mtime, p.mode) then
+        case p.kind of
+          dkCompress: CompressDone(p.f, path, p.origLen, p.lzoLen);
+          dkExtract: ExtractDone(p.f, path, p.origLen, p.lzoLen);
+        end;
+    except
+      on e: Exception do begin
+        if not NotABug(e) then begin
+          jobs[p.k].bug := True;
+          Fail(jobs[p.k].name + ': internal error: ' + e.ClassName + ': ' + e.Message);
+        end else Fail(jobs[p.k].name + ': ' + e.ClassName + ': ' + e.Message);
+      end;
+    end;
+    FinishJob(p.k);
+  until False;
+end;
+
+procedure StartCommitter;
+begin
+  InitCriticalSection(pendLock);
+  pendWake := RTLEventCreate; pendRoom := RTLEventCreate;
+  pendHead := 0; pendCount := 0; pendStop := False;
+  try
+    committer := TCommitter.Create(False);
+  except
+    on EThread do committer := nil;
+  end;
+  asyncCommit := committer <> nil;
+end;
+
+procedure StopCommitter;
+begin
+  if committer = nil then Exit;
+  EnterCriticalSection(pendLock);
+  pendStop := True;
+  LeaveCriticalSection(pendLock);
+  RTLEventSetEvent(pendWake);
+  committer.Join;
+  committer.Free;
+  committer := nil;
+  asyncCommit := False;
+end;
+
+{ ---------- the commands, one file each ---------- }
+
+function OpenInput(const f: string; out s: TFileStream): Boolean;
+begin
+  s := nil;
+  Result := False;
+  if DirectoryExists(f) then begin Fail(f + ': is a directory'); Exit; end;
+  {$ifdef MSWINDOWS}
+  if LastDelimiter('*?', f) > 0 then begin Fail(f + ': no file matches'); Exit; end;
+  {$endif}
+  try
+    s := TFileStream.Create(f, fmOpenRead or fmShareDenyNone);
+    Result := True;
+  except
+    on e: Exception do Fail(f + ': ' + e.Message);
+  end;
+end;
+
+{ what lzop stores of the input: its mode and its time (0 if before 1970) }
+procedure InputMeta(const f: string; var opt: TPlzoLzopOptions);
+{$ifdef UNIX} var st: Stat; {$endif}
+{$ifdef MSWINDOWS} var age: LongInt; {$endif}
+begin
+  {$ifdef UNIX}
+  if fpStat(f, st) = 0 then begin
+    opt.Mode := st.st_mode;
+    if Int64(st.st_mtime) > 0 then opt.MTime := QWord(st.st_mtime);
+  end;
+  {$endif}
+  {$ifdef MSWINDOWS}
+  age := FileAge(f);
+  if (age <> -1) and (FileDateToDateTime(age) > UnixEpoch) then
+    opt.MTime := QWord(Round((FileDateToDateTime(age) - UnixEpoch) * 86400));
+  opt.Mode := $81a4;
+  {$endif}
+end;
+
+function BlocksOf(n: Int64): Int64;
+begin
+  Result := (n + BLOCK_SIZE - 1) div BLOCK_SIZE;
+end;
+
+procedure CompressOne(const f: string);
+var inS, again: TFileStream; o: TOutFile; opt: TPlzoLzopOptions; r: TCompressResult; path: string;
+    outS: TStream;
+begin
+  if not OpenInput(f, inS) then Exit;
+  again := nil; o := nil;
+  try
+    if IsLzop(inS) then begin Fail(f + ': already a .lzo file'); Exit; end;
+    path := OutputPath(f, ExtractFileName(f) + '.lzo');
+    { a's outputs are claimed when the run starts }
+    if not SaveCheck(path) then Exit;
+    opt := BaseOptions;
+    opt.Name := ExtractFileName(f);
+    InputMeta(f, opt);
+    if not noVerify then again := TFileStream.Create(f, fmOpenRead or fmShareDenyNone);
+    outS := nil;
+    if not dryRun then begin
+      o := SaveBegin(path);
+      if o = nil then Exit;
+      outS := o.Stream;
+    end;
+    r := LzopCompressV(inS, again, outS, opt);
+    CurJob^.inBytes := r.inSize;
+    if again <> nil then statVerify := r.verifySeconds;
+    statBlocks := BlocksOf(r.inSize);
+    if not r.ok then begin
+      OutAbort(o); o := nil;
+      if r.bug then CurJob^.bug := True;
+      if Pos('could not write', r.error) = 1 then Fail(path + ': ' + r.error) else Fail(f + ': ' + r.error);
+      Exit;
+    end;
+    if dryRun then CompressDone(f, path, r.inSize, r.outSize)
+    else if asyncCommit then begin
+      Defer(dkCompress, f, o, r.inSize, r.outSize, -1, -1);
+      o := nil;
+    end else begin
+      if SaveCommit(o, -1, -1) then CompressDone(f, path, r.inSize, r.outSize);
+      o := nil;
+    end;
+  finally
+    OutAbort(o);
+    inS.Free;
+    again.Free;
+  end;
+  if not CurJob^.deferred then StatsOf;
+end;
+
+{ x's output name: x.lzo -> x, x.tzo -> x.tar; otherwise the name the
+  .lzo keeps (its last component), if any }
+function ExtractName(const f: string; const h: TLzopHeader): string;
+var base, ext, stored: string; k: Integer;
+begin
+  base := ExtractFileName(f);
+  ext := LowerCase(ExtractFileExt(base));
+  if (ext = '.lzo') and (Length(base) > 4) then Exit(Copy(base, 1, Length(base) - 4));
+  if (ext = '.tzo') and (Length(base) > 4) then Exit(Copy(base, 1, Length(base) - 4) + '.tar');
+  SetLength(stored, h.name_len);
+  if h.name_len > 0 then Move(h.name[0], stored[1], h.name_len);
+  k := LastDelimiter('/\', stored);
+  stored := Copy(stored, k + 1, MaxInt);
+  if (stored = '.') or (stored = '..') or (Pos(#0, stored) > 0) then stored := '';
+  Result := stored;
+end;
+
+procedure WarnOf(const f: string; w: LongWord);
+begin
+  if w and LZOP_W_MULTIPART <> 0 then Warn(f + ': warning: several members, joined (as lzop -d does)');
+  if w and LZOP_W_TRAILING <> 0 then Warn(f + ': warning: ignored the bytes after its end');
+end;
+
+procedure ExtractOne(const f: string);
+var inS: TFileStream; sc: TLzopScan; name, path, err: string; kept: RawByteString; o: TOutFile; rc: Integer;
+    written, cap: QWord; warn: LongWord; mt: Int64; md: LongInt; fr: TFsResult;
+begin
+  if not OpenInput(f, inS) then Exit;
+  o := nil;
+  try
+    if not IsLzop(inS) then begin Fail(f + ': not a .lzo file'); Exit; end;
+    LzopScan(inS, sc);
+    statBlocks := sc.blocks;
+    { a structure that does not hold goes no further, unless what it gives
+      is to be kept }
+    if (sc.err <> LZOP_OK) and (not keepCorrupt or (sc.members = 0)) then begin
+      Fail(f + ': ' + PlzoLzopStrError(sc.err) + ' (at byte ' + IntToStr(sc.errAt) + ')'); Exit;
+    end;
+    if (sc.err = LZOP_OK) and (sc.origSize > maxOutput) then begin
+      Fail(f + ': the original (' + IntToStr(sc.origSize) + ' B) is larger than --max-output'); Exit;
+    end;
+    name := ExtractName(f, sc.header);
+    if (name = '') and not OutputIsName then begin
+      Fail(f + ': no .lzo or .tzo suffix and no stored name to take the output''s from: give -o NAME'); Exit;
+    end;
+    path := OutputPath(f, name);
+    if not SaveCheck(path) then Exit;
+    if sc.err = LZOP_OK then cap := sc.origSize else cap := maxOutput;
+    inS.Position := 0;
+    if dryRun then begin
+      rc := LzopExtract(inS, nil, cap, written, warn, err);
+      CurJob^.inBytes := inS.Size;
+      if rc <> LZOP_OK then begin Fail(f + ': does not verify (' + err + ')'); Exit; end;
+      WarnOf(f, warn);
+      ExtractDone(f, path, written, inS.Size);
+      Exit;
+    end;
+    o := SaveBegin(path);
+    if o = nil then Exit;
+    rc := LzopExtract(inS, o.Stream, cap, written, warn, err);
+    CurJob^.inBytes := inS.Size;
+    if sc.err <> LZOP_OK then begin
+      rc := sc.err;
+      err := PlzoLzopStrError(sc.err) + ' (at byte ' + IntToStr(sc.errAt) + ')';
+    end;
+    if rc <> LZOP_OK then begin
+      if rc = LZOP_E_WRITE then begin Fail(path + ': ' + err); Exit; end;
+      if keepCorrupt then begin
+        fr := OutKeep(o, kept); o := nil;
+        if fr.Ok then Fail(path + ': does not verify (' + err + '); kept as ' + kept)
+        else if fr.error = feNotSynced then
+          Fail(path + ': does not verify (' + err + '); kept as ' + kept +
+               ', but its directory could not be flushed to the disk: ' + fr.Message)
+        else Fail(path + ': does not verify (' + err + '); could not keep it: ' + fr.Message);
+      end else Fail(f + ': ' + err + '; nothing written');
+      Exit;
+    end;
+    WarnOf(f, warn);
+    { the original's time and permissions, as lzop -d gives them back }
+    if sc.header.mtime > 0 then mt := Int64(sc.header.mtime) else mt := -1;
+    if sc.header.mode and $FFF <> 0 then md := sc.header.mode and $FFF else md := -1;
+    if asyncCommit then begin
+      Defer(dkExtract, f, o, written, inS.Size, mt, md);
+      o := nil;
+    end else begin
+      if SaveCommit(o, mt, md) then ExtractDone(f, path, written, inS.Size);
+      o := nil;
+    end;
+  finally
+    OutAbort(o);
+    inS.Free;
+  end;
+  if not CurJob^.deferred then StatsOf;
+end;
+
+procedure TestOne(const f: string);
+var inS: TFileStream; sc: TLzopScan; rc: Integer; written: QWord; warn: LongWord; err, what: string;
+begin
+  if not OpenInput(f, inS) then Exit;
+  try
+    if not IsLzop(inS) then begin Fail(f + ': FAILED: not a .lzo file'); Exit; end;
+    LzopScan(inS, sc);
+    statBlocks := sc.blocks;
+    if sc.err <> LZOP_OK then begin
+      Fail(f + ': FAILED: ' + PlzoLzopStrError(sc.err) + ' (at byte ' + IntToStr(sc.errAt) + ')'); Exit;
+    end;
+    if sc.origSize > maxOutput then begin Fail(f + ': FAILED: the original is larger than --max-output'); Exit; end;
+    inS.Position := 0;
+    rc := LzopExtract(inS, nil, sc.origSize, written, warn, err);
+    CurJob^.inBytes := inS.Size;
+    if rc <> LZOP_OK then begin Fail(f + ': FAILED: ' + err); Exit; end;
+    WarnOf(f, warn);
+    CurJob^.outBytes := written;
+    JobNode.Num('original_size', written);
+    JobNode.Num('lzo_size', inS.Size);
+    JobNode.Str('checksums', ChecksText(sc.header.flags));
+    if sc.header.flags and $303 = 0 then what := 'no checksum to verify (the file has none)'
+    else what := ChecksText(sc.header.flags) + ' verified';
+    if not quiet then Say(f + ': OK  ' + Human(written) + ', ' + what);
+  finally
+    inS.Free;
+  end;
+  StatsOf;
+end;
+
+procedure InfoOne(const f: string);
+var n, bug: TInfoNode; sl: TStringList;
+begin
+  if DirectoryExists(f) then begin Fail(f + ': is a directory'); Exit; end;
+  try
+    n := DescribeFile(f, True, True, BaseOptions, maxOutput);
+  except
+    on e: Exception do begin
+      if not NotABug(e) then raise;
+      Fail(f + ': ' + e.Message); Exit;
+    end;
+  end;
+  bug := n.Find('internal_error');
+  if bug <> nil then begin
+    CurJob^.bug := True;
+    Fail(f + ': internal error: ' + bug.value);
+  end;
+  if jsonOut then begin
+    CurJob^.node.Free;
+    CurJob^.node := n;
+    Exit;
+  end;
+  sl := TStringList.Create;
+  try
+    n.Render(sl, 2);
+    sl.Delete(0);
+    sl.Insert(0, f);
+    Say(TrimRight(sl.Text));
+  finally
+    sl.Free;
+    n.Free;
+  end;
+end;
+
+procedure ListOne(const f: string);
+var inS: TFileStream; sc: TLzopScan; name: string;
+begin
+  if not OpenInput(f, inS) then Exit;
+  try
+    if not IsLzop(inS) then begin Fail(f + ': not a .lzo file'); Exit; end;
+    LzopScan(inS, sc);
+    if sc.err <> LZOP_OK then begin
+      Fail(f + ': ' + PlzoLzopStrError(sc.err) + ' (at byte ' + IntToStr(sc.errAt) + ')'); Exit;
+    end;
+    SetLength(name, sc.header.name_len);
+    if sc.header.name_len > 0 then Move(sc.header.name[0], name[1], sc.header.name_len);
+    JobNode.Num('original_size', sc.origSize);
+    JobNode.Num('lzo_size', sc.fileSize);
+    if sc.origSize > 0 then JobNode.Fixed('ratio_percent', 100 * sc.fileSize / sc.origSize);
+    JobNode.Str('method', MethodName(sc.header.method));
+    JobNode.Num('level', sc.header.level);
+    JobNode.Str('checksums', ChecksText(sc.header.flags));
+    JobNode.Num('filter', sc.header.filter);
+    JobNode.Str('stored_name', name);
+    JobNode.Num('mtime', sc.header.mtime);
+    JobNode.Str('mode', ModeText(sc.header.mode));
+    JobNode.Num('members', sc.members);
+    JobNode.Num('blocks', sc.blocks);
+    if sc.origSize > 0 then
+      Say(f + '  original ' + IntToStr(sc.origSize) + ' B, .lzo ' + IntToStr(sc.fileSize) + ' B (' +
+          DotNumber(100 * sc.fileSize / sc.origSize, 2) + '%)  ' + MethodName(sc.header.method) + ' ' +
+          LevelOption(sc.header.method, sc.header.level) + ', ' + ChecksText(sc.header.flags) + ', name "' + name + '"')
     else
-    begin
-      if files.Count = 0 then begin Fail(EXIT_USAGE, 'no input files'); Halt(EXIT_USAGE); end;
-      for i := 0 to files.Count - 1 do
-        if cmd = 'a' then CmdCompress(files[i])
-        else if cmd = 'x' then CmdDecompress(files[i], False)
-        else if cmd = 't' then CmdDecompress(files[i], True)
-        else if cmd = 'l' then CmdList(files[i])
-        else if cmd = 'bench' then CmdBench(files[i])
-        else begin Fail(EXIT_USAGE, 'unknown command ' + cmd); Halt(EXIT_USAGE); end;
+      Say(f + '  original 0 B, .lzo ' + IntToStr(sc.fileSize) + ' B  ' + MethodName(sc.header.method) + ' ' +
+          LevelOption(sc.header.method, sc.header.level) + ', ' + ChecksText(sc.header.flags) + ', name "' + name + '"');
+  finally
+    inS.Free;
+  end;
+end;
+
+var
+  nextJob, nextPrint: LongInt;
+  order: array of Integer;
+  printLock, jobLock: TRTLCriticalSection;
+  sumIn, sumOut: Int64;
+  outputError: string;
+
+{ PLZO_TEST_CRASH=range or access: a bug on purpose (tests/cli.sh) }
+var crashTarget: PInteger = nil;
+
+procedure CrashTest;
+var w: string;
+begin
+  w := GetEnvironmentVariable('PLZO_TEST_CRASH');
+  if w = 'range' then raise ERangeError.Create('Range check error (PLZO_TEST_CRASH)');
+  if w = 'access' then crashTarget^ := 1;
+end;
+
+procedure RunJob(k: Integer);
+begin
+  CurJob := @jobs[k];
+  jobs[k].node := TInfoNode.Create(ikObject);
+  jobs[k].node.Str('file', jobs[k].name);
+  StageReset;
+  statVerify := -1; statBlocks := 0;
+  try
+    CrashTest;
+    if not jobs[k].failed then
+    case command of
+      cmCompress: CompressOne(jobs[k].name);
+      cmExtract: ExtractOne(jobs[k].name);
+      cmList: ListOne(jobs[k].name);
+      cmTest: TestOne(jobs[k].name);
+      cmInfo: InfoOne(jobs[k].name);
     end;
   except
-    on E: Exception do Fail(EXIT_BUG, 'internal error: ' + E.Message + '. This is a bug, please report it.');
+    on e: Exception do begin
+      if not NotABug(e) then begin
+        jobs[k].bug := True;
+        Fail(jobs[k].name + ': internal error: ' + e.ClassName + ': ' + e.Message);
+      end else Fail(jobs[k].name + ': ' + e.ClassName + ': ' + e.Message);
+    end;
   end;
-  files.Free;
-  Halt(exitCode_);
+  if jobs[k].deferred then Exit;
+  FinishJob(k);
+end;
+
+procedure FinishJob(k: Integer);
+begin
+  if jsonOut then begin
+    jobs[k].node.Bool('ok', not jobs[k].failed);
+    if jobs[k].errors <> '' then jobs[k].node.Str('error', jobs[k].errors);
+    if jobs[k].bug and (jobs[k].node.Find('internal_error') = nil) then jobs[k].node.Bool('internal_error', True);
+    jobs[k].outText := jobs[k].node.Json + LineEnding;
+  end;
+  FreeAndNil(jobs[k].node);
+  EnterCriticalSection(printLock);
+  try
+    jobs[k].done := True;
+    while (nextPrint < Length(jobs)) and jobs[nextPrint].done do begin
+      if (jobs[nextPrint].outText <> '') and (outputError = '') then
+        try
+          Write(jobs[nextPrint].outText); Flush(Output);
+        except
+          on e: Exception do begin
+            TextRec(Output).BufPos := 0;
+            InOutRes := 0;
+            outputError := e.Message;
+          end;
+        end;
+      if jobs[nextPrint].errText <> '' then begin Write(StdErr, jobs[nextPrint].errText); Flush(StdErr); end;
+      if jobs[nextPrint].failed then Inc(errors);
+      if jobs[nextPrint].bug then begin
+        if bugs = 0 then bugFile := jobs[nextPrint].name;
+        Inc(bugs);
+      end;
+      Inc(sumIn, jobs[nextPrint].inBytes);
+      Inc(sumOut, jobs[nextPrint].outBytes);
+      jobs[nextPrint].outText := ''; jobs[nextPrint].errText := '';
+      Inc(nextPrint);
+    end;
+  finally
+    LeaveCriticalSection(printLock);
+  end;
+end;
+
+{ takes the next input, the largest first, until none is left }
+procedure Work;
+var k: LongInt;
+begin
+  repeat
+    EnterCriticalSection(jobLock);
+    k := nextJob;
+    if k < Length(jobs) then Inc(nextJob);
+    LeaveCriticalSection(jobLock);
+    if k >= Length(jobs) then Break;
+    RunJob(order[k]);
+  until False;
+end;
+
+{ With several workers the largest inputs go first, so that no big file is
+  left for the end; the lines still come out in the order of the inputs }
+procedure ScheduleJobs(workers: Integer);
+var i, j, t: Integer; size: array of Int64; sr: TSearchRec;
+begin
+  order := nil; size := nil;
+  SetLength(order, Length(jobs)); SetLength(size, Length(jobs));
+  for i := 0 to High(jobs) do begin
+    order[i] := i; size[i] := 0;
+    if (workers > 1) and (FindFirst(jobs[i].name, faAnyFile, sr) = 0) then begin
+      size[i] := sr.Size; FindClose(sr);
+    end;
+    if size[i] < 0 then size[i] := 0;
+    jobs[i].size := size[i];
+  end;
+  for i := 1 to High(order) do begin
+    t := order[i]; j := i - 1;
+    while (j >= 0) and (size[order[j]] < size[t]) do begin order[j + 1] := order[j]; Dec(j); end;
+    order[j + 1] := t;
+  end;
+end;
+
+type
+  TWorker = class(TJoinThread)
+    procedure Execute; override;
+  end;
+
+procedure TWorker.Execute;
+begin
+  SetupStdText;
+  Work;
+end;
+
+procedure BugNote(const f: string);
+var name: string;
+begin
+  name := f;
+  if name = '' then name := 'FILE';
+  if Pos(' ', name) > 0 then name := '"' + name + '"';
+  Writeln(StdErr, 'plzo: This is a bug in plzo. Please run: plzo report ', name, ' and open an issue at ', ISSUES_URL);
+end;
+
+function DoReport: Integer;
+var f, title, text, url, copied, msg, dir: string; rest: array of string; i: Integer;
+    r: TFsResult; tb: TBytes; cut: Boolean;
+begin
+  Result := 0;
+  f := '';
+  if inputs.Count > 0 then begin
+    f := inputs[0];
+    if DirectoryExists(f) then begin Writeln(StdErr, 'plzo: ', f, ': is a directory'); Exit(1); end;
+    if not FileExists(f) then begin Writeln(StdErr, 'plzo: ', f, ': cannot open it: no such file'); Exit(1); end;
+  end;
+  rest := nil;
+  SetLength(rest, ArgCount);
+  for i := 1 to ArgCount do rest[i - 1] := args[i];
+  try
+    text := BuildReport(f, rest, threads, BaseOptions, maxOutput, title);
+  except
+    on e: Exception do begin
+      if not NotABug(e) then raise;
+      Writeln(StdErr, 'plzo: ', f, ': ', e.Message);
+      Exit(1);
+    end;
+  end;
+  url := IssueUrl(title, text, cut);
+  if outArg = '' then Write(text)
+  else begin
+    tb := nil;
+    SetLength(tb, Length(text));
+    if Length(text) > 0 then Move(text[1], tb[0], Length(text));
+    r := WriteWhole(outArg, tb, False);
+    if r.error = feNotSynced then begin
+      Writeln(StdErr, 'plzo: ', outArg, ': written, but its directory could not be flushed to the disk: ', r.Message);
+      Exit(1);
+    end;
+    if not r.Ok then begin
+      if r.code = {$ifdef MSWINDOWS} ERROR_FILE_EXISTS {$else} ESysEEXIST {$endif} then
+        Writeln(StdErr, 'plzo: ', outArg, ': already exists (the report never replaces a file)')
+      else Writeln(StdErr, 'plzo: ', outArg, ': could not write it: ', r.Message);
+      Exit(1);
+    end;
+    Writeln('plzo: the report is in ', outArg);
+  end;
+  if withFile and (f <> '') then begin
+    if outArg <> '' then dir := ExtractFilePath(outArg) else dir := '';
+    copied := CopyBeside(f, dir, msg);
+    if copied = '' then begin Writeln(StdErr, 'plzo: ', msg); Result := 1; end
+    else Writeln('plzo: the file, to attach if you wish: ', copied, ' (zip it first: GitHub does not take .lzo)');
+  end;
+  Writeln;
+  if cut then
+    Writeln('Open an issue with this report (the link has room for part of it: paste the whole report ',
+            'in the issue, check it and add the steps):')
+  else Writeln('Open an issue with this report (the link holds it; check it and add the steps):');
+  Writeln(url);
+end;
+
+procedure Summary(wall: Double);
+var o, s: TInfoNode; orig: Int64;
+begin
+  if jsonOut then begin
+    o := TInfoNode.Create(ikObject);
+    try
+      s := o.Obj('summary');
+      s.Str('command', args[CommandIndex]);
+      s.Num('files', Length(jobs));
+      s.Num('failed', errors);
+      s.Num('bugs', bugs);
+      s.Num('bytes_in', sumIn);
+      s.Num('bytes_out', sumOut);
+      s.Fixed('seconds', wall, 6);
+      s.Num('threads', threads);
+      Writeln(o.Json);
+    finally
+      o.Free;
+    end;
+  end else if stats then begin
+    if command = cmCompress then orig := sumIn else orig := sumOut;
+    Write('plzo: ', Length(jobs), ' file(s), ', Human(sumIn), ' -> ', Human(sumOut), ', ',
+          DotNumber(wall * 1000, 2), ' ms, ', threads, ' thread(s)');
+    if wall > 0 then Write(', ', DotNumber(orig / (1024 * 1024) / wall, 2), ' MB/s');
+    Writeln;
+  end;
+end;
+
+var i, n, workers: Integer; pool: array of TWorker; path: string; started: Double;
+begin
+  {$ifndef MSWINDOWS} AllowDirectorySeparators := ['/']; {$endif}
+  BuildCommit := {$I %PLZO_COMMIT%};
+  BuildDate := {$I %DATE%};
+  errors := 0; bugs := 0; bugFile := ''; sumIn := 0; sumOut := 0; outputError := '';
+  try
+  ParseArgs;
+  InstallInterruptCleanup;
+  StagesOn := stats;
+  case command of
+    cmReport: Finish(DoReport);
+    cmBench: if methods then Finish(RunMethods(inputs, runs)) else Finish(RunBench(inputs, runs, BaseOptions));
+    cmSelftest: Finish(RunSelftest(quiet));
+  end;
+  started := Seconds;
+  if (outArg <> '') and (inputs.Count > 1) and not (DirectoryExists(outArg) or EndsWithSeparator(outArg)) then
+    UsageError('-o with several inputs has to be a directory');
+  jobs := nil;
+  SetLength(jobs, inputs.Count);
+  InitCriticalSection(claimLock);
+  outKeys := NewKeyList; inKeys := NewKeyList;
+  for i := 0 to inputs.Count - 1 do begin
+    jobs[i] := Default(TFileJob);
+    jobs[i].name := inputs[i];
+    jobs[i].index := i;
+    inKeys.AddObject(PathKey(inputs[i]), TObject(PtrInt(i)));
+  end;
+  { a's outputs follow from the names alone: claimed here, in the order of
+    the inputs, so that it is always the later one that fails }
+  if command = cmCompress then
+    for i := 0 to High(jobs) do if FileExists(jobs[i].name) then begin
+      CurJob := @jobs[i];
+      path := OutputPath(jobs[i].name, ExtractFileName(jobs[i].name) + '.lzo');
+      Claim(path);
+    end;
+  workers := threads;
+  if workers > inputs.Count then workers := inputs.Count;
+  nextJob := 0; nextPrint := 0;
+  ScheduleJobs(workers);
+  InitCriticalSection(printLock);
+  InitCriticalSection(jobLock);
+  if (command in [cmCompress, cmExtract]) and SyncToDisk and not dryRun and not stats and
+     (GetEnvironmentVariable('PLZO_SYNC_INLINE') = '') then StartCommitter;
+  pool := nil;
+  SetLength(pool, workers - 1);
+  n := 0;
+  while n < Length(pool) do begin
+    try
+      pool[n] := TWorker.Create(False);
+    except
+      on EThread do Break;
+    end;
+    Inc(n);
+  end;
+  SetLength(pool, n);
+  Work;
+  for i := 0 to High(pool) do begin pool[i].Join; pool[i].Free; end;
+  StopCommitter;
+  DoneCriticalSection(printLock);
+  DoneCriticalSection(claimLock);
+  if (stats or jsonOut) and (outputError = '') then Summary(Seconds - started);
+  if outputError <> '' then begin
+    Writeln(StdErr, 'plzo: could not write the output: ', outputError);
+    if bugs > 0 then begin BugNote(bugFile); Halt(3); end;
+    Halt(1);
+  end;
+  if errors > 0 then begin
+    if inputs.Count > 1 then Writeln(StdErr, 'plzo: ', errors, ' of ', inputs.Count, ' files failed');
+    if bugs > 0 then begin BugNote(bugFile); Halt(3); end;
+    Halt(1);
+  end;
+  Finish(0);
+  except
+    on e: Exception do begin
+      if NotABug(e) then begin
+        if e is EInOutError then OutputFailed(e.Message) else Writeln(StdErr, 'plzo: ', e.Message);
+        Halt(1);
+      end;
+      Writeln(StdErr, 'plzo: internal error: ', e.ClassName, ': ', e.Message);
+      if inputs <> nil then begin
+        if inputs.Count > 0 then BugNote(inputs[0]) else BugNote('');
+      end else BugNote('');
+      Halt(3);
+    end;
+  end;
 end.

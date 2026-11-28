@@ -56,11 +56,25 @@ clean:
 
 # command-line tool (FreePascal)
 FPC ?= fpc
-cli: | $(BUILD)
+# the commit goes into plzo --version (PLZO_COMMIT, from git when not set)
+PLZO_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null)
+CLI_UNITS := $(wildcard pas/*.pas pas/*.inc)
+cli: $(BUILD)/plzo
+$(BUILD)/plzo: src/plzo_cli.pas $(CLI_UNITS) | $(BUILD)
 	mkdir -p $(BUILD)/fpc
-	$(FPC) -O3 -FU$(BUILD)/fpc -Fupas -o$(BUILD)/plzo src/plzo_cli.pas
+	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -O3 -FU$(BUILD)/fpc -Fupas -Fipas -o$(BUILD)/plzo src/plzo_cli.pas
 
-.PHONY: cli
+# the command from the outside (tests/cli.sh); CLI_WORK: its work directory
+CLI_WORK ?= $(BUILD)/cli-test
+test-cli: $(BUILD)/plzo
+	bash tests/cli.sh $(BUILD)/plzo $(CLI_WORK)
+
+# the Windows build, cross-compiled (FPC's win64 units needed)
+cli-win64: | $(BUILD)
+	mkdir -p $(BUILD)/fpc-win64
+	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Twin64 -O3 -FU$(BUILD)/fpc-win64 -Fupas -Fipas -o$(BUILD)/plzo.exe src/plzo_cli.pas
+
+.PHONY: cli test-cli cli-win64
 
 # 7-Zip codec plugin (c/plzo7z.c): the whole library plus 7-Zip's exports,
 # for the Codecs folder next to 7-Zip. Windows builds: make 7z-win
