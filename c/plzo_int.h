@@ -70,4 +70,10 @@ int plzo_1_99_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dl
 int plzo_1a_99_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk);
 int plzo_1f_1_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk);
 int plzo_1f_999_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, void *wrk);
+/* -sa transform (plzo_sa.c) */
+int plzo_sa_method_covered(uint8_t method, uint8_t level, unsigned covered_mask);
+int plzo_sa_lzop_encode(const uint8_t *in, size_t n, uint8_t **out, size_t *outlen,
+                        size_t *rebuilt, size_t *blocks, unsigned covered_mask);
+int plzo_sa_lzop_decode(const uint8_t *t, size_t tn, uint8_t *dst, size_t cap, size_t *dlen);
+int plzo_sa_lzop_detect(const uint8_t *in, size_t n, unsigned covered_mask);
 #endif
