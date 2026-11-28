@@ -205,8 +205,11 @@ for sig in INT TERM HUP; do
     set -m; rm -f '$W/s/big.lzo'; '$PLZO' a -9 '$W/s/big' & p=\$!; sleep 0.7; kill -$sig \$p; wait \$p; r=\$?
     [ \$r -eq $want ] && [ ! -e '$W/s/big.lzo' ] && [ -z \"\$(ls -A '$W/s' | grep plzo-tmp)\" ]"
 done
+# SIGPIPE: run plzo with the signal at its default (CI runners may start us with
+# it ignored, and an ignored signal stays ignored, as CLI.md says); enough files
+# that the output outgrows a pipe's buffer
 check "a closed pipe (SIGPIPE): exit 141" bash -c "
-  set --; for i in \$(seq 1 300); do set -- \"\$@\" '$W/in/text.txt'; done; '$PLZO' info \"\$@\" | head -c 1 > /dev/null; [ \${PIPESTATUS[0]} -eq 141 ]"
+  set --; for i in \$(seq 1 3000); do set -- \"\$@\" '$W/in/text.txt'; done; env --default-signal=PIPE '$PLZO' info \"\$@\" | head -c 1 > /dev/null; [ \${PIPESTATUS[0]} -eq 141 ]"
 check "a temporary left by a killed run is named, and --clean-temps deletes it" bash -c "
   mkdir -p '$W/lt' && cp '$W/in/text.txt' '$W/lt/' && : > '$W/lt/.plzo-tmp-999999-0' && touch -d '2 hours ago' '$W/lt/.plzo-tmp-999999-0' &&
   '$PLZO' a -q '$W/lt/text.txt' 2>&1 | grep -q 'found 1 leftover temporary' && [ -e '$W/lt/.plzo-tmp-999999-0' ] &&
