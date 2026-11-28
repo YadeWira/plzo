@@ -1,128 +1,163 @@
 # plzo
 
-**plzo** (Pascal LZO): an MIT-licensed reimplementation of **LZO**, in FreePascal and C,
-with some x86-64 assembly; no libraries. It reads and writes every LZO
-format (LZO1, 1A, 1B, 1C, 1F, 1X, 1Y, 1Z and 2A). Its goal is for each
-compressor to produce **the same bytes as LZO 2.10**. That way, programs
-that store LZO streams and rebuild them by recompressing (precompressors such
-as [ytool](https://github.com/YadeWira/ytool)) can drop the GPL library.
+**plzo** (Pascal LZO): an MIT-licensed reimplementation of **LZO**, in
+FreePascal and C, with some x86-64 assembly; no libraries. It reads and
+writes all nine LZO formats, and its compressors write **the same bytes as
+LZO 2.10**: programs that keep LZO streams and rebuild them by recompressing
+(precompressors such as [ytool](https://github.com/YadeWira/ytool),
+zpaq-std's `-sa`) can drop the GPL library. A cousin of the pack-algorithm
+family: an LZO compressor, and a recompressor of what is already in LZO.
 
-> Status: work in progress, not released. The table below says what is
-> already identical to LZO 2.10 and how that was measured.
-
-LZO 2.10 (2017) is GPL-2.0. plzo contains none of its code: every format rule
-and every compressor decision was obtained black-box, by observing the system
-`liblzo2` and checking each hypothesis with differential tests. The method is
-in [doc/PROVENANCE.md](doc/PROVENANCE.md).
-
-## What is done
-
-| Part | Status (against liblzo 2.10 / lzop 1.04, x86-64) |
+| Component | Status |
 |---|---|
-| Decoders, all 9 formats (C and Pascal) | same return code, same bytes, also on damaged and truncated streams (10^5–10^6 fuzz cases each) |
-| `lzo1x_1`, `_1_11`, `_1_12`, `_1_15`, `lzo1y_1`, `lzo1`, `lzo1a`, `lzo1f_1`, `lzo1f_999`, `lzo1c_999`, `lzo2a_999`, `lzo1b_999`, `lzo1b`/`lzo1c` levels 1–5 and 7, `lzo1x_optimize` | byte-identical on the whole corpus and on fuzz inputs |
-| `lzo1x_999` / `lzo1y_999` levels 1–4 | byte-identical: 438/438 corpus files |
-| `lzo1x_999` / `lzo1y_999` levels 5–9 (`lzo1x_999_compress` = 8) | 64–84 % of files identical, the rest valid but different |
+| CI | [![CI][ciBadge]][ciLink] |
+| Latest release | not released yet (0.2.0) |
+
+```sh
+plzo a file          # -> file.lzo, the very file lzop -3 writes
+plzo x file.lzo      # -> file, every checksum verified before it takes its name
+```
+
+Nothing is written under an output's name unless it verified: `a`
+decompresses what it wrote and compares it with the input, `x` checks every
+checksum of the `.lzo` before the output takes its name, and both write to a
+temporary that is flushed to the disk and renamed ([doc/CLI.md](doc/CLI.md)).
+
+LZO's formats are LZO's and do not change; a compressor that is byte-exact
+stays byte-exact; plzo's own formats (the 7-Zip coder, the `-sa` codec)
+are experimental until a 0.9.x ([doc/STABILITY.md](doc/STABILITY.md)).
+
+LZO 2.10 (2017) is GPL-2.0. plzo contains none of its code: every format
+rule and every compressor decision was found black-box, by observing the
+system `liblzo2` and checking each hypothesis with differential tests
+([doc/PROVENANCE.md](doc/PROVENANCE.md)).
+
+| Family | Formats | Successor of |
+|---|---|---|
+| [PJA](https://github.com/YadeWira/PJA) | JPEG, JPEG-LS and JPEG 2000 | packJPG |
+| [PPA](https://github.com/YadeWira/PPA) | the PNG family | packPNG |
+| [PMPA](https://github.com/YadeWira/PMPA) | MPEG audio | packMP3, packMP2 |
+| [PRA](https://github.com/YadeWira/PRA) | raster images | packPNM |
+| [PAIA](https://github.com/YadeWira/PAIA) | animated images | (new) |
+| [POA](https://github.com/YadeWira/POA) | Ogg | (new) |
+| [PDA](https://github.com/YadeWira/PDA) | documents | (new) |
+| **plzo** (cousin) | LZO: every format, and lzop's `.lzo` | LZO 2.10, as MIT |
+
+## What it handles
+
+Measured against liblzo 2.10 and lzop 1.04 on x86-64; the corpus is 438
+files (up to 200 KB each) from all 11 categories of a 93 GB collection.
+
+| part | against LZO 2.10 |
+|---|---|
+| decoders, all 9 formats (C, Pascal; LZO1X also in assembly) | same return code, same bytes, also on damaged and truncated streams (10^5 to 10^6 fuzz cases each) |
+| `lzo1x_1`, `_1_11`, `_1_12`, `_1_15`, `lzo1y_1`, `lzo1`, `lzo1a`, `lzo1f_1`, `lzo1f_999`, `lzo1c_999`, `lzo2a_999`, `lzo1b_999`, `lzo1b`/`lzo1c` levels 1-5 and 7, `lzo1x_optimize` | byte-identical on the whole corpus and on fuzz inputs |
+| `lzo1x_999`, `lzo1y_999`, `lzo1z_999`, levels 1-4 | byte-identical (438/438 files) |
+| `lzo1x_999` / `lzo1y_999` levels 5-9 (`lzo1x_999_compress` is 8); `lzo1z_999` 5-9 | 64-84 % of files identical; the others valid, different bytes |
 | `lzo1b`/`lzo1c` levels 6, 8, 9, 99; `lzo1_99`, `lzo1a_99` | valid streams, mostly different bytes |
-| `lzo1z_999` | not yet (decoding works) |
-| `.lzo` files (lzop container) | read everything lzop writes; byte-identical files for `-1` … `-6` |
-| LZO1X decoder, x86-64 assembly | identical results; ~1.4x the speed of liblzo's decoder |
-| FreePascal port of everything above | identical to the C library on corpus and fuzz |
-| LZO 2.10 C API (`lzo/lzo1x.h`, …) and `liblzo2.so.2` drop-in | every function; `lzo1z_999` returns `LZO_E_NOT_YET_IMPLEMENTED` |
-| `plzo` command (lzop-compatible `a`/`x`/`t`/`l`, `bench`, `selftest`) | done |
-| Platforms | CI on Linux x64/x86/arm64, macOS arm64, Windows x64/x86; also run on Windows 10 and XP. Same output everywhere (selftest digest) |
-| 7-Zip plugin (`LZO1X`, experimental ID `03 7F 70`) | Linux, Windows x64/x86; round trips in 7-Zip 25.01, damaged archives fail cleanly |
-| zpaq-std `-ma` codec (`-mae:plzo:lzo1x`), with a ZPAQL decoder | extracted by zpaq-std and by zpaq 7.15; zpaq-std's `codec_check` passes |
+| `.lzo` files (lzop) | every file lzop writes is read; `plzo a` writes lzop's file byte for byte for `-1` to `-6` (and `-7` to `-9` where LZO1X-999 is exact) |
+| the LZO 2.10 C API and a `liblzo2.so.2` drop-in | every function, same names, types and values |
 
-The corpus is 438 files (up to 200 KB each) taken from all 11 categories of a
-93 GB format-sample collection: text, images, audio, video, executables,
-documents, fonts, archives and others.
+## Install
 
-## Speed
+Not released yet: build it (below). It runs on Linux (x86-64, x86, arm64),
+macOS (Apple silicon) and Windows (x64, x86), tested by CI on each, and on
+Windows 10 and XP in VMs; every build writes the same bytes (the selftest's
+digest, `FCDF3D01`, is checked on each). The command:
+[doc/CLI.md](doc/CLI.md).
 
+## Against other compressors
+
+plzo writes LZO 2.10's bytes, so its ratio is LZO's; what differs is speed.
 LZO1X-1 on 30 MB of text and executables, one thread, x86-64:
 
 | | compress | decompress (safe) |
 |---|---|---|
 | liblzo 2.10 | 464 MB/s | 626 MB/s |
 | plzo, C | 388 MB/s | 639 MB/s |
-| plzo, assembly | | 913 MB/s |
+| plzo, x86-64 assembly | | 913 MB/s |
 
-The output is the same, so the ratio is the same (0.648 on this set).
+Decoding is 1.4 times liblzo's speed with the assembly decoder; compression
+is 16 % slower. Both give the same output (ratio 0.648 on this set).
 
-## Using it from C
+## Safe by design
 
-The headers in `include/lzo/` have the names, types and constants of the
-LZO 2.10 API. A program that uses LZO builds against plzo unchanged:
+| | plzo |
+|---|---|
+| a damaged stream | an error code, never a read or write outside the buffers (fuzzed against liblzo, also under AddressSanitizer) |
+| `a` | decompresses its output and compares it with the input before writing |
+| `x` | every lzop checksum checked, the declared size refused above `--max-output` before decoding |
+| a full disk, Ctrl-C, a kill | a temporary that takes the name only once complete and flushed; temporaries deleted on signals; `--clean-temps` |
+| an output that is its own input | refused, also through a link |
 
-```c
-#include <lzo/lzo1x.h>
-lzo_init();
-lzo1x_1_compress(in, in_len, out, &out_len, wrkmem);
-lzo1x_decompress_safe(out, out_len, back, &back_len, NULL);
-```
+It does not repair a damaged file nor authenticate one: lzop's checksums
+catch accidents, not tampering.
 
-`make` builds `build/libplzo.a`, `build/libplzo.so` and
-`build/liblzo2.so.2`. The last one has the same soname and symbols as the
-system library, so existing binaries can use it without being rebuilt.
+## Against archivers
 
-## Using it from FreePascal
+In zpaq-std, `-sa` with plzo's `lzop0` codec stores lzop files with their
+LZO blocks undone, modelled by zpaq's context mixing and rebuilt byte for
+byte at extraction. A mixed folder of 60 files (40 `.lzo` made by lzop
+`-1`/`-3`, 12 MB):
 
-`pas/plzo1x.pas` is a native unit, so nothing has to be linked:
+| | zpaq-std alone | with `-sa` plzo | |
+|---|---|---|---|
+| `-m5` | 8,299,574 B | 8,043,695 B | 3.1 % smaller |
+| `-m1` | 9,881,220 B | 8,837,234 B | 10.6 % smaller |
 
-```pascal
-uses plzo1x;
-Lzo1x1Compress(src, n, dst, dlen, wrk);          // = lzo1x_1_compress
-Lzo1xDecode(lvX, src, n, dst, dlen);             // = lzo1x_decompress_safe
-```
-
-## Command line
-
-```sh
-plzo a file          # -> file.lzo, the same file lzop -3 writes (-1..-9, --crc32, --filter=N)
-plzo x file.lzo      # -> file, every checksum verified before it takes its name
-plzo t file.lzo      # test;  plzo list / info: what a file holds
-plzo bench file      # a, a --no-verify and x speeds (--methods: every LZO method)
-plzo selftest        # every method; digest FCDF3D01
-```
-
-The switches, exit codes and guarantees are the pack-algorithm family's
-([doc/CLI.md](doc/CLI.md)).
+Blocks of LZO1X-999 (`lzop -7` to `-9`, squashfs, JFFS2, UBIFS) are not
+taken yet: they wait for LZO1X-999 levels 5-9 to be exact.
 
 ## In 7-Zip and zpaq-std
 
-**7-Zip**: `make 7z` builds `build/plzo7z.so` (`make 7z-win`: the Windows
-DLLs), the library and a 7-Zip codec plugin in one file. In the `Codecs`
-folder next to 7-Zip:
+**7-Zip**: `make 7z` (`make 7z-win` for the Windows DLLs) builds
+`plzo7z.so`/`.dll`, the library and a codec plugin in one file. In the
+`Codecs` folder next to 7-Zip: `7z a -m0=LZO1X -mx=1 out.7z files` (`-mx`
+1-6 LZO1X-1, 7-9 LZO1X-999; experimental ID `03 7F 70`,
+[doc/FORMAT-7Z.md](doc/FORMAT-7Z.md)).
 
-```sh
-7z a -m0=LZO1X -mx=1 out.7z files/     # -mx 1..6: LZO1X-1, 7..9: LZO1X-999
-```
+**zpaq-std** (2.19.0 or later): `plugins/zpaqstd/build.sh` builds
+`plzo.so`/`.dll`; in zpaq-std's `codecs` folder,
+`-mae:plzo:lzo1x:5` (LZO1X as a `-ma` codec) and `-sat:plzo:lzop0`
+(recompression of lzop files). Every block carries its ZPAQL decoder, so any
+zpaq extracts it ([plugins/zpaqstd](plugins/zpaqstd/README.md)). Both
+checked on Linux and on Windows 10, x64 and x86.
 
-The method ID is experimental, and so is the format inside the archive
-([doc/FORMAT-7Z.md](doc/FORMAT-7Z.md)).
+## Reporting a bug
 
-**zpaq-std**: `plugins/zpaqstd/build.sh` builds `build/zpaqstd/plzo.so`, a
-`-ma` codec; in zpaq-std's `codecs` folder,
-`zpaq-std a out.zpaq files -mae:plzo:lzo1x:5`. Each block carries a ZPAQL
-decoder, so any zpaq extracts it ([plugins/zpaqstd](plugins/zpaqstd/README.md)).
+`plzo report FILE -o report.txt` writes the build, the system and what plzo
+does with the file (no content, only sizes; a stored name only by its
+length) and a link that opens an issue with it ([doc/CLI.md](doc/CLI.md)).
+
+## More
+
+Formats: [FORMAT-1-1A-2A.md](doc/FORMAT-1-1A-2A.md),
+[FORMAT-1B-1C-1F.md](doc/FORMAT-1B-1C-1F.md),
+[FORMAT-LZOP.md](doc/FORMAT-LZOP.md), [FORMAT-7Z.md](doc/FORMAT-7Z.md),
+[FORMAT-SA.md](doc/FORMAT-SA.md). Compressors:
+[COMPRESSOR-1C-2A.md](doc/COMPRESSOR-1C-2A.md),
+[COMPRESSOR-1B-1C.md](doc/COMPRESSOR-1B-1C.md),
+[COMPRESSOR-1-1A-1F.md](doc/COMPRESSOR-1-1A-1F.md). How it was made:
+[PROVENANCE.md](doc/PROVENANCE.md).
 
 ## Building
 
 ```sh
-make                          # C library, Linux/macOS/MinGW
-make cli                      # build/plzo (FreePascal); make test-cli: tests/cli.sh; make cli-win64
-make 7z                       # build/plzo7z.so, the 7-Zip plugin (make test-7z: its tests)
-plugins/zpaqstd/build.sh      # build/zpaqstd/plzo.so, the zpaq-std codec
-fpc -Fupas tests/pas_test1x.pas
-python3 tests/test_compat.py  # needs the system liblzo2 as the reference
+make                          # the C library: build/libplzo.a, libplzo.so, liblzo2.so.2
+make cli                      # build/plzo (FreePascal 3.2.2); make test-cli
+make 7z                       # build/plzo7z.so; make test-7z
+plugins/zpaqstd/build.sh      # build/zpaqstd/plzo.so
+python3 tests/test_compat.py  # against the system liblzo2, loaded at run time only
 ```
 
-The tests compare plzo with the system `liblzo2.so.2`, which is loaded at run
-time. Nothing in the library itself depends on it.
+From C, `#include <lzo/lzo1x.h>` (`include/`) and link `libplzo`; a program
+built against LZO builds unchanged. From FreePascal, `uses plzo;`
+(`pas/plzo.pas`), nothing to link.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The name LZO is used only to say which format
-plzo is compatible with; plzo is not affiliated with the LZO project or its
-author.
+MIT, see [LICENSE](LICENSE). The name LZO only says which format plzo is
+compatible with; plzo is not affiliated with the LZO project or its author.
+
+[ciBadge]: https://github.com/YadeWira/plzo/actions/workflows/ci.yml/badge.svg
+[ciLink]: https://github.com/YadeWira/plzo/actions/workflows/ci.yml
