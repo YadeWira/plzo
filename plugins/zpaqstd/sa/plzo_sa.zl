@@ -1,0 +1,269 @@
+"""plzo -sa decoder (ZPAQL PCOMP, compiled with tools/zpaql/zpaqlc.py).
+
+The segment is the original size (u32 LE) followed by the transformed
+stream of c/plzo_sa.c (doc/FORMAT-SA.md): records MEMBER (lzop header,
+verbatim), BLOCK (an lzop block's decoded data, recompressed here with the
+member's method) and RAW (verbatim bytes). It writes the original file.
+
+Covered methods: lzop 1 (LZO1X-1) and 2 (LZO1X-1(15)); the encoder only
+emits BLOCK records for those. M holds the segment, then a work area for one
+compressed block (M must be at least segment + 2^19 bytes)."""
+
+BLOCK = 49152
+LZOP_BLOCK = 262144
+
+dict = array(16384)     # LZO1X-1 dictionary: block offsets (16 bits)
+
+n = 0                   # segment length
+obase = 0               # work area in M for the compressed block
+op = 0                  # write position in the work area
+method = 0
+
+
+def le32(p):
+    return M[p] | (M[p + 1] << 8) | (M[p + 2] << 16) | (M[p + 3] << 24)
+
+
+def need(p, k):
+    # p + k must stay within the segment (guards against damaged input)
+    if k > n:
+        error()
+    if p > n - k:
+        error()
+
+
+def putlits(ii, t, first):
+    global op
+    if first != 0 and t <= 238:
+        M[op] = 17 + t
+        op += 1
+    elif t <= 3:
+        M[op - 2] = M[op - 2] | t
+    elif t <= 18:
+        M[op] = t - 3
+        op += 1
+    else:
+        tt = t - 18
+        M[op] = 0
+        op += 1
+        while tt > 255:
+            tt -= 255
+            M[op] = 0
+            op += 1
+        M[op] = tt
+        op += 1
+    k = 0
+    while k < t:
+        M[op] = M[ii + k]
+        op += 1
+        k += 1
+
+
+def putlen(m_len, lim):
+    # extended length after a zero code byte
+    global op
+    m_len -= lim
+    while m_len > 255:
+        m_len -= 255
+        M[op] = 0
+        op += 1
+    M[op] = m_len
+    op += 1
+
+
+def doblock(inb, inlen, ti, bits):
+    """one block of LZO1X-1; returns the literals left pending"""
+    global op
+    shift = 32 - bits
+    mask = (1 << bits) - 1
+    ip = inb
+    ii = inb
+    ipend = inb + inlen - 20
+    if ti < 4:
+        ip += 4 - ti
+    lit = 1                 # 1: advance as after a literal first
+    while True:
+        if lit != 0:
+            ip += 1 + ((ip - ii) >> 5)
+        lit = 1
+        if ip >= ipend:
+            break
+        dv = M[ip] | (M[ip + 1] << 8) | (M[ip + 2] << 16) | (M[ip + 3] << 24)
+        di = ((0x1824429d * dv) >> shift) & mask
+        mp = inb + dict[di]
+        dict[di] = ip - inb
+        if dv != (M[mp] | (M[mp + 1] << 8) | (M[mp + 2] << 16) | (M[mp + 3] << 24)):
+            continue
+        ii -= ti
+        ti = 0
+        t = ip - ii
+        if t != 0:
+            putlits(ii, t, 0)
+        m_len = 4
+        while True:
+            k = 0
+            while k < 8 and M[ip + m_len + k] == M[mp + m_len + k]:
+                k += 1
+            if k < 8:
+                m_len += k
+                break
+            m_len += 8
+            if ip + m_len >= ipend:
+                break
+        m_off = ip - mp
+        ip += m_len
+        ii = ip
+        if m_len <= 8 and m_off <= 2048:
+            m_off -= 1
+            M[op] = ((m_len - 1) << 5) | ((m_off & 7) << 2)
+            M[op + 1] = (m_off >> 3) & 255
+            op += 2
+        elif m_off <= 16384:
+            m_off -= 1
+            if m_len <= 33:
+                M[op] = 32 | (m_len - 2)
+                op += 1
+            else:
+                M[op] = 32
+                op += 1
+                putlen(m_len, 33)
+            M[op] = (m_off << 2) & 255
+            M[op + 1] = (m_off >> 6) & 255
+            op += 2
+        else:
+            m_off -= 16384
+            if m_len <= 9:
+                M[op] = 16 | ((m_off >> 11) & 8) | (m_len - 2)
+                op += 1
+            else:
+                M[op] = 16 | ((m_off >> 11) & 8)
+                op += 1
+                putlen(m_len, 9)
+            M[op] = (m_off << 2) & 255
+            M[op + 1] = (m_off >> 6) & 255
+            op += 2
+        lit = 0             # next: look at ip without advancing
+    return inb + inlen - (ii - ti)
+
+
+def compress1(src, slen, bits):
+    """LZO1X-1 (bits 14) / LZO1X-1(15) (bits 13) into M[obase..]; returns the length"""
+    global op
+    op = obase
+    ip = src
+    l = slen
+    t = 0
+    while l > 20:
+        ll = l
+        if ll > BLOCK:
+            ll = BLOCK
+        if ((t + ll) >> 5) == 0:
+            break
+        k = 0
+        while k < (1 << bits):
+            dict[k] = 0
+            k += 1
+        t = doblock(ip, ll, t, bits)
+        ip += ll
+        l -= ll
+    t += l
+    if t > 0:
+        first = 0
+        if op == obase:
+            first = 1
+        putlits(src + slen - t, t, first)
+    M[op] = 17
+    M[op + 1] = 0
+    M[op + 2] = 0
+    op += 3
+    return op - obase
+
+
+def outbe32(v):
+    out((v >> 24) & 255)
+    out((v >> 16) & 255)
+    out((v >> 8) & 255)
+    out(v & 255)
+
+
+def member(p, hl):
+    """method of an lzop header at M[p .. p+hl)"""
+    global method
+    if hl < 25:
+        error()
+    q = p + 9
+    version = (M[q] << 8) | M[q + 1]
+    q += 4
+    if version >= 0x0940:
+        q += 2
+    method = M[q]
+
+
+def main():
+    global n, obase
+    n = inlen()
+    obase = n
+    need(0, 8)
+    if M[4] != 80 or M[5] != 90 or M[6] != 0 or M[7] != 1:
+        error()
+    i = 8
+    while True:
+        need(i, 1)
+        tag = M[i]
+        i += 1
+        if tag == 0:
+            if i != n:
+                error()
+            break
+        elif tag == 1:
+            need(i, 2)
+            hl = M[i] | (M[i + 1] << 8)
+            i += 2
+            need(i, hl)
+            member(i, hl)
+            k = 0
+            while k < hl:
+                out(M[i + k])
+                k += 1
+            i += hl
+        elif tag == 2:
+            need(i, 5)
+            ulen = le32(i)
+            nck = M[i + 4]
+            i += 5
+            if ulen == 0 or ulen > LZOP_BLOCK or nck > 4:
+                error()
+            need(i, 4 * nck + ulen)
+            ck = i
+            i += 4 * nck
+            if method == 1:
+                clen = compress1(i, ulen, 14)
+            elif method == 2:
+                clen = compress1(i, ulen, 13)
+            else:
+                error()
+            if clen >= ulen:
+                error()
+            outbe32(ulen)
+            outbe32(clen)
+            k = 0
+            while k < 4 * nck:
+                out(M[ck + k])
+                k += 1
+            k = 0
+            while k < clen:
+                out(M[obase + k])
+                k += 1
+            i += ulen
+        elif tag == 3:
+            need(i, 4)
+            cnt = le32(i)
+            i += 4
+            need(i, cnt)
+            k = 0
+            while k < cnt:
+                out(M[i + k])
+                k += 1
+            i += cnt
+        else:
+            error()
