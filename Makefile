@@ -7,7 +7,7 @@ BUILD   := build
 
 LIBSRC := c/plzo_1x_d.c c/plzo_1bcf_d.c c/plzo_1b_d.c c/plzo_1c_d.c c/plzo_1f_d.c \
           c/plzo_1_d.c c/plzo_2a_d.c \
-          c/plzo_1x_c1.c c/plzo_1x_999.c c/plzo_1c_999.c c/plzo_2a_999.c c/plzo_1bc_c.c c/plzo_1_c.c c/plzo_1f_c.c c/plzo_1x_opt.c c/plzo_lzop.c \
+          c/plzo_1x_c1.c c/plzo_1x_999.c c/plzo_1c_999.c c/plzo_2a_999.c c/plzo_1bc_c.c c/plzo_1_c.c c/plzo_1f_c.c c/plzo_1x_opt.c c/plzo_lzop.c c/plzo_sa.c \
           c/plzo_check.c c/lzo_api.c
 LIBSRC := $(filter-out c/plzo_1bcf_d.c,$(LIBSRC))
 OBJ    := $(LIBSRC:c/%.c=$(BUILD)/%.o)

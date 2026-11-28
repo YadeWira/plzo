@@ -23,6 +23,7 @@
 #include "zs_codec.h"
 #include "plzo_int.h"
 #include "zs_plzo_zpaql.h"   /* static const char plzo_zpaql[]: lzo1x.zpaql */
+#include "zs_plzo_sa_zpaql.h" /* static const char plzo_sa_zpaql[]: the -sa codec's config */
 
 #define LZO1X_BOUND(n) ((n) + (n) / 16 + 64 + 3)
 
@@ -106,5 +107,86 @@ static const zs_codec pz_lzo1x = {
 	pz_bound, pz_compress, pz_decompress, NULL, pz_data
 };
 
+/* ------------------------------------------------------------------------
+ * "lzop0": a -sa codec (-sae / -sat) for lzop files (.lzo, .tzo, initramfs).
+ * compress() undoes the LZO1X-1 / LZO1X-1(15) blocks that plzo rebuilds byte
+ * for byte (c/plzo_sa.c; the rest stays verbatim); the block's ZPAQL models
+ * the result with a context-mixing model (sa/model.cfg) and its PCOMP
+ * (sa/plzo_sa.zl) compresses those blocks again. EXPERIMENTAL format, version 0
+ * (doc/FORMAT-SA.md): the name carries the version while the format may change.
+ * ------------------------------------------------------------------------ */
+#define SA_COVERED 3u   /* methods the ZPAQL decoder rebuilds: lzop 1 and 2 */
+
+static size_t sa_bound(size_t n, int level)
+{
+	(void)level;
+	/* an LZO block expands at most ~256 times (runs of one byte) */
+	if (n > ((size_t)1 << 28)) return 0;
+	return n * 256 + 65536;
+}
+
+static long long sa_compress(const void* src, size_t n, void* dst, size_t cap, int level)
+{
+	unsigned char* t; size_t tl, rb, bl;
+	int r;
+	(void)level;
+	r = plzo_sa_lzop_encode((const unsigned char*)src, n, &t, &tl, &rb, &bl, SA_COVERED);
+	if (r == PLZO_E_OUT_OF_MEMORY) return ZS_ERR_MEMORY;
+	if (r != PLZO_OK || tl > cap) { free(t); return ZS_ERR_DATA; }
+	memcpy(dst, t, tl);
+	free(t);
+	return (long long)tl;
+}
+
+static long long sa_decompress(const void* src, size_t n, void* dst, size_t cap, int param)
+{
+	size_t dl = 0;
+	int r;
+	(void)param;
+	r = plzo_sa_lzop_decode((const unsigned char*)src, n, (unsigned char*)dst, cap, &dl);
+	if (r == PLZO_E_OUT_OF_MEMORY) return ZS_ERR_MEMORY;
+	return r == PLZO_OK ? (long long)dl : ZS_ERR_DATA;
+}
+
+static long long sa_query(int what, const void* src, size_t n)
+{
+	(void)src; (void)n;
+	if (what == ZS_QUERY_SEGMENTS) return 0;   /* one file a block */
+	return -1;
+}
+
+static const char sa_info[] =
+	"name=lzop0\n"
+	"version=0.1\n"
+	"author=plzo\n"
+	"repo=https://github.com/YadeWira/plzo (plugins/zpaqstd)\n"
+	"license=MIT\n"
+	"format=EXPERIMENTAL v0: lzop file with its LZO1X-1 / LZO1X-1(15) blocks decompressed (doc/FORMAT-SA.md)\n"
+	"notes=takes lzop files (.lzo, .tzo, initramfs) whose blocks plzo rebuilds byte for byte; "
+	"context-mixing model + ZPAQL PCOMP that recompresses the blocks (sa/plzo_sa.zl)\n"
+	"fallback_m=2,1\n";
+
+static const void* sa_data(int what, size_t* size)
+{
+	if (what == ZS_DATA_INFO) { *size = sizeof(sa_info); return sa_info; }
+	if (what == ZS_DATA_ZPAQL) { *size = sizeof(plzo_sa_zpaql); return plzo_sa_zpaql; }
+	return NULL;
+}
+
+static const zs_codec pz_lzop0 = {
+	ZS_CODEC_ABI, "lzop0", "plzo 0.1 (lzop recompression, format v0)", 1, 1,
+	sa_bound, sa_compress, sa_decompress, sa_query, sa_data
+};
+
 ZS_CODEC_EXPORT const zs_codec* zpaqstd_codec_v1(void) { return &pz_lzo1x; }
-ZS_CODEC_EXPORT const zs_codec* zpaqstd_codecs_v1(int i) { return i == 0 ? &pz_lzo1x : NULL; }
+ZS_CODEC_EXPORT const zs_codec* zpaqstd_codecs_v1(int i)
+{
+	return i == 0 ? &pz_lzo1x : i == 1 ? &pz_lzop0 : NULL;
+}
+
+/* 1: the codec takes the file; 2: an lzop file it does not take; 0: not lzop */
+ZS_CODEC_EXPORT int zpaqstd_detect_v1(const char* codec, const void* src, size_t n)
+{
+	if (!codec || strcmp(codec, "lzop0")) return 0;
+	return plzo_sa_lzop_detect((const unsigned char*)src, n, SA_COVERED);
+}
