@@ -7,7 +7,8 @@ member's method) and RAW (verbatim bytes). It writes the original file.
 
 Covered methods: lzop 1 (LZO1X-1) and 2 (LZO1X-1(15)); the encoder only
 emits BLOCK records for those. M holds the segment, then a work area for one
-compressed block (M must be at least segment + 2^19 bytes)."""
+compressed block (M must be at least segment + 2^19 bytes).
+Each segment ends with reset(): several files may share a block."""
 
 BLOCK = 49152
 LZOP_BLOCK = 262144
@@ -267,3 +268,6 @@ def main():
             i += cnt
         else:
             error()
+    # several files may share a block (ZS_QUERY_SEGMENTS): start the next
+    # segment afresh (H and the registers back to zero; M starts over)
+    reset(65536)

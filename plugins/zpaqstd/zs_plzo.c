@@ -151,7 +151,7 @@ static long long sa_decompress(const void* src, size_t n, void* dst, size_t cap,
 static long long sa_query(int what, const void* src, size_t n)
 {
 	(void)src; (void)n;
-	if (what == ZS_QUERY_SEGMENTS) return 0;   /* one file a block */
+	if (what == ZS_QUERY_SEGMENTS) return 1;   /* the PCOMP starts afresh after each segment */
 	return -1;
 }
 
