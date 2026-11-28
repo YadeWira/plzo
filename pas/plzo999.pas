@@ -22,6 +22,8 @@ function Lzo1x999Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: Size
   level: Integer = 8): Integer;
 function Lzo1y999Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUInt;
   level: Integer = 8): Integer;
+function Lzo1z999Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUInt;
+  level: Integer = 8): Integer;
 
 implementation
 
@@ -64,7 +66,8 @@ type
     n, inserted: SizeUInt;
     head3, head2, prev3: PLongInt;
     curDg: LongWord;
-    inLook, vy: Boolean;
+    inLook, vy, vz: Boolean;
+    lastOff: SizeUInt;           { LZO1Z: offset of the previous match }
     m2Len, m2Off, m1lOff: SizeUInt;
   end;
 
@@ -193,6 +196,14 @@ begin
   Result := 2 + ExtLen(L - 2, 7);
 end;
 
+{ LZO1Z: the current match may be the previous offset again (a 1-byte code);
+  the reference counts it as costing nothing, and only for the current match }
+function CLenCur(const m: TCtx; L, off, lits: SizeUInt): SizeUInt;
+begin
+  if m.vz and (L >= 3) and (L <= 8) and (off = m.lastOff) then exit(0);
+  Result := CLen(m, L, off, lits);
+end;
+
 function LitPen(a, b: SizeUInt): SizeUInt; inline;
 begin
   if a <= 3 then begin if b <= 3 then Result := 0 else Result := 2; end
@@ -200,12 +211,12 @@ begin
   else Result := 0;
 end;
 
-function EmitLits(op, outp, ii: PByte; t: SizeUInt): PByte;
+function EmitLits(op, outp, ii: PByte; t: SizeUInt; z: Boolean): PByte;
 var
   tt: SizeUInt;
 begin
   if (op = outp) and (t <= 238) then begin op^ := Byte(17 + t); Inc(op); end
-  else if t <= 3 then op[-2] := op[-2] or Byte(t)
+  else if t <= 3 then begin if z then op[-1] := op[-1] or Byte(t) else op[-2] := op[-2] or Byte(t); end
   else if t <= 18 then begin op^ := Byte(t - 3); Inc(op); end
   else
   begin
@@ -218,11 +229,63 @@ begin
   Result := op + t;
 end;
 
-function EmitMatch(const m: TCtx; op: PByte; L, off, lits: SizeUInt): PByte;
+function EmitMatchZ(var m: TCtx; op: PByte; L, off, lits: SizeUInt): PByte;
+var
+  o, t: SizeUInt;
+  hi: Byte;
+begin
+  o := off;
+  if (L >= 3) and (L <= 8) and (off = m.lastOff) then
+  begin
+    op^ := Byte(((L - 1) shl 5) or $1c); Inc(op);
+  end
+  else if L = 2 then
+  begin
+    Dec(o); op^ := Byte(o shr 6); Inc(op); op^ := Byte((o and 63) shl 2); Inc(op);
+  end
+  else if (L <= 8) and (off <= 1792) then
+  begin
+    Dec(o); op^ := Byte(((L - 1) shl 5) or (o shr 6)); Inc(op); op^ := Byte((o and 63) shl 2); Inc(op);
+  end
+  else if (L = 3) and (lits >= 4) and (off <= 1792 + 1024) then
+  begin
+    Dec(o, 1793); op^ := Byte(o shr 6); Inc(op); op^ := Byte((o and 63) shl 2); Inc(op);
+  end
+  else if off <= 16384 then
+  begin
+    Dec(o);
+    if L - 2 <= 31 then begin op^ := Byte(32 or (L - 2)); Inc(op); end
+    else
+    begin
+      t := L - 2 - 31; op^ := 32; Inc(op);
+      while t > 255 do begin Dec(t, 255); op^ := 0; Inc(op); end;
+      op^ := Byte(t); Inc(op);
+    end;
+    op^ := Byte(o shr 6); Inc(op); op^ := Byte((o shl 2) and 255); Inc(op);
+  end
+  else
+  begin
+    Dec(o, 16384);
+    hi := Byte((o shr 11) and 8);
+    if L - 2 <= 7 then begin op^ := Byte(16 or hi or (L - 2)); Inc(op); end
+    else
+    begin
+      t := L - 2 - 7; op^ := Byte(16 or hi); Inc(op);
+      while t > 255 do begin Dec(t, 255); op^ := 0; Inc(op); end;
+      op^ := Byte(t); Inc(op);
+    end;
+    op^ := Byte((o shr 6) and 255); Inc(op); op^ := Byte((o shl 2) and 255); Inc(op);
+  end;
+  m.lastOff := off;
+  Result := op;
+end;
+
+function EmitMatch(var m: TCtx; op: PByte; L, off, lits: SizeUInt): PByte;
 var
   t: SizeUInt;
   hi: Byte;
 begin
+  if m.vz then exit(EmitMatchZ(m, op, L, off, lits));
   if L = 2 then
   begin
     Dec(off);
@@ -274,13 +337,14 @@ begin
 end;
 
 function C999(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUInt;
-  level: Integer; vy: Boolean): Integer;
+  level: Integer; variant: Integer): Integer;
 var
   lv: TLvl;
   m: TCtx;
   p, lits, L, off, lazy, ahead, L1, off1, lastLen: SizeUInt;
   op: PByte;
-  mL, mO: PSizeUInt;
+  mL, mO, mB: PSizeUInt;
+  l2, lim: SizeUInt;
   done: PByte;
   cutNext, cont: Boolean;
   gain: PtrInt;
@@ -294,6 +358,7 @@ var
     done[q] := 1;
     MfInsertUpto(m, q);
     mL[q] := MfFind(m, q, chain, mO[q], bo);
+    if (mL[q] >= 4) and (mL[q] <= BOFF_MAX) then mB[q] := bo[mL[q] - 1] else mB[q] := 0;
     lastLen := mL[q];
     if (lv.better <> 0) and (mL[q] >= 10) and (mL[q] <= BOFF_MAX) and (mO[q] > 16384) and
        (bo[mL[q] - 1] <> 0) and (bo[mL[q] - 1] <= 16384) then
@@ -312,8 +377,9 @@ begin
   lv := Levels[level];
   FillChar(m, SizeOf(m), 0);
   m.curDg := CFG_DG;
-  m.vy := vy;
-  if vy then begin m.m2Len := 14; m.m2Off := 1024; end
+  m.vy := variant = 1; m.vz := variant = 2; m.lastOff := 0;
+  if m.vy then begin m.m2Len := 14; m.m2Off := 1024; end
+  else if m.vz then begin m.m2Len := 8; m.m2Off := 1792; end
   else begin m.m2Len := 8; m.m2Off := 2048; end;
   m.m1lOff := m.m2Off + 1024;
   m.inp := src; m.n := slen; m.inserted := 0;
@@ -322,8 +388,9 @@ begin
   m.prev3 := PlzoGetMem(SizeOf(LongInt) * WSIZE);
   mL := PlzoGetMem(SizeOf(SizeUInt) * (slen + 1));
   mO := PlzoGetMem(SizeOf(SizeUInt) * (slen + 1));
+  mB := PlzoGetMem(SizeOf(SizeUInt) * (slen + 1));
   done := PlzoGetMem(slen + 1);
-  if (m.head3 = nil) or (m.head2 = nil) or (m.prev3 = nil) or (mL = nil) or (mO = nil) or (done = nil) then
+  if (m.head3 = nil) or (m.head2 = nil) or (m.prev3 = nil) or (mL = nil) or (mO = nil) or (mB = nil) or (done = nil) then
   begin
     Result := PLZO_E_OUT_OF_MEMORY;
   end
@@ -343,6 +410,17 @@ begin
       Search(p, chainArg);
       cutNext := False;
       L := mL[p]; off := mO[p];
+      if m.vz and (lv.better <> 0) and (m.lastOff <> 0) and (m.lastOff <= p) and (m.lastOff <= MAX_OFF) then
+      begin
+        { LZO1Z at the "better match" levels: the previous offset when it is
+          longer, or when it is the nearest offset reaching L-1 }
+        lim := slen - p; if lim > 9 then lim := 9;
+        l2 := 0;
+        while (l2 < lim) and (src[p + l2] = src[p + l2 - m.lastOff]) do Inc(l2);
+        if (l2 > L) and (l2 >= 3) and (l2 <= 8) then begin L := l2; off := m.lastOff; end
+        else if (off <> m.lastOff) and (L >= 4) and (L <= 9) and (mB[p] = m.lastOff) then
+        begin Dec(L); off := m.lastOff; end;
+      end;
       if (not Codable(m, L, off, lits)) or ((L = 2) and (op = dst)) then
       begin
         if (CFG_REG = 2) and (lv.try_lazy <> 0) and (L >= lv.good_length) then cutNext := True;
@@ -350,10 +428,11 @@ begin
         continue;
       end;
       ahead := 1;
-      while (ahead <= lv.try_lazy) and (L < lv.max_lazy) do
+      while (ahead <= lv.try_lazy) and (L < lv.max_lazy) and
+            not (m.vz and (L >= 3) and (L <= 8) and (off = m.lastOff)) do
       begin
         if p + ahead >= slen then break;
-        if (ahead >= 2) and (CLen(m, L, off, lits) < 3) then break;
+        if (ahead >= 2) and (CLenCur(m, L, off, lits) < 3) then break;
         m.inLook := True;
         if CFG_LOOKCUT = 1 then cont := L >= lv.good_length else cont := lastLen >= lv.good_length;
         if cont then chainArg := lv.max_chain div 4 else chainArg := lv.max_chain;
@@ -363,7 +442,7 @@ begin
         if L1 >= 2 then
         begin
           gain := PtrInt(ahead) + PtrInt(LitPen(lits, lits + ahead))
-                + 2 * (PtrInt(CLen(m, L1, off1, lits + ahead)) - PtrInt(CLen(m, L, off, lits)));
+                + 2 * (PtrInt(CLen(m, L1, off1, lits + ahead)) - PtrInt(CLenCur(m, L, off, lits)));
           if gain < 0 then gain := 0;
           if PtrInt(L1) >= PtrInt(L) + gain then begin lazy := ahead; break; end;
         end;
@@ -377,30 +456,36 @@ begin
         Inc(p, lazy); Inc(lits, lazy);
         continue;
       end;
-      if lits <> 0 then op := EmitLits(op, dst, src + p - lits, lits);
+      if lits <> 0 then op := EmitLits(op, dst, src + p - lits, lits, m.vz);
       op := EmitMatch(m, op, L, off, lits);
       if (lv.try_lazy <> 0) and (L >= lv.max_lazy) and (L >= lv.good_length) then cutNext := True;
       Inc(p, L); lits := 0;
     end;
-    if lits <> 0 then op := EmitLits(op, dst, src + p - lits, lits);
+    if lits <> 0 then op := EmitLits(op, dst, src + p - lits, lits, m.vz);
     op[0] := $11; op[1] := 0; op[2] := 0; Inc(op, 3);
     dlen := SizeUInt(op - dst);
     Result := PLZO_OK;
   end;
   PlzoFreeMem(m.head3); PlzoFreeMem(m.head2); PlzoFreeMem(m.prev3);
-  PlzoFreeMem(mL); PlzoFreeMem(mO); PlzoFreeMem(done);
+  PlzoFreeMem(mL); PlzoFreeMem(mO); PlzoFreeMem(mB); PlzoFreeMem(done);
 end;
 
 function Lzo1x999Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUInt;
   level: Integer): Integer;
 begin
-  Result := C999(src, slen, dst, dlen, level, False);
+  Result := C999(src, slen, dst, dlen, level, 0);
+end;
+
+function Lzo1z999Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUInt;
+  level: Integer): Integer;
+begin
+  Result := C999(src, slen, dst, dlen, level, 2);
 end;
 
 function Lzo1y999Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUInt;
   level: Integer): Integer;
 begin
-  Result := C999(src, slen, dst, dlen, level, True);
+  Result := C999(src, slen, dst, dlen, level, 1);
 end;
 
 end.

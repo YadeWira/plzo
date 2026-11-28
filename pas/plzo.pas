@@ -62,7 +62,8 @@ type
     pm1F_1, pm1F_999,
     pm1X_1, pm1X_1_11, pm1X_1_12, pm1X_1_15, pm1X_999,
     pm1Y_1, pm1Y_999,
-    pm2A_999);
+    pm2A_999,
+    pm1Z_999);
 
   TLzopHeader = plzolzop.TLzopHeader;
   PLzopHeader = plzolzop.PLzopHeader;
@@ -181,6 +182,7 @@ begin
     pm1X_999:  begin if level = 0 then level := 8; Result := Lzo1x999Compress(src, slen, dst, dlen, level); end;
     pm1Y_1:    Result := Compress1x1(src, slen, dst, dlen, 14, True);
     pm1Y_999:  begin if level = 0 then level := 8; Result := Lzo1y999Compress(src, slen, dst, dlen, level); end;
+    pm1Z_999:  begin if level = 0 then level := 8; Result := Lzo1z999Compress(src, slen, dst, dlen, level); end;
     pm2A_999:  Result := Lzo2a999Compress(src, slen, dst, dlen);
   else
     Result := PLZO_E_INVALID_ARGUMENT;
@@ -202,6 +204,7 @@ begin
     pm1C, pm1C_999: Result := pv1C;
     pm1F_1, pm1F_999: Result := pv1F;
     pm1Y_1, pm1Y_999: Result := pv1Y;
+    pm1Z_999: Result := pv1Z;
     pm2A_999: Result := pv2A;
   else
     Result := pv1X;
@@ -227,6 +230,7 @@ begin
     pm1X_999: begin if level = 0 then level := 8; Str(level, Result); Result := 'lzo1x_999/' + Result; end;
     pm1Y_1: Result := 'lzo1y_1';
     pm1Y_999: begin if level = 0 then level := 8; Str(level, Result); Result := 'lzo1y_999/' + Result; end;
+    pm1Z_999: begin if level = 0 then level := 8; Str(level, Result); Result := 'lzo1z_999/' + Result; end;
     pm2A_999: Result := 'lzo2a_999';
   else
     Result := '?';

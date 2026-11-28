@@ -120,10 +120,13 @@ static size_t mf_find(mf_t *m, size_t p, unsigned max_chain, size_t *off_out, si
     return best;
 }
 
-/* format parameters: LZO1X (default) or LZO1Y */
-static PLZO_TLS int vy;
+/* format parameters: LZO1X (default), LZO1Y (vy) or LZO1Z (vz) */
+static PLZO_TLS int vy, vz;
+static PLZO_TLS size_t last_off;   /* LZO1Z: offset of the previous match */
+unsigned REUSE_COST = 0, REUSE_MODE = 3, ALIM = 49151; void plzo_999_set_alim(unsigned a) { ALIM = a; } void plzo_999_set_rmode(unsigned m) { REUSE_MODE = m; }
+ void plzo_999_set_reuse(unsigned c) { REUSE_COST = c; }
 #define M2_LEN (vy ? 14u : 8u)
-#define M2_OFF (vy ? 1024u : 2048u)
+#define M2_OFF (vy ? 1024u : vz ? 1792u : 2048u)
 #define M1L_OFF (M2_OFF + 1024u)
 
 static int codable(size_t L, size_t off, size_t lits)
@@ -142,6 +145,13 @@ static size_t clen(size_t L, size_t off, size_t lits)
     if (off <= 16384) return 2 + extlen(L - 2, 31);
     return 2 + extlen(L - 2, 7);
 }
+/* LZO1Z: the current match may be the previous offset again (a 1-byte code);
+   the reference counts that only for the current match, not for the one ahead */
+static size_t clen_cur(size_t L, size_t off, size_t lits)
+{
+    if (vz && L >= 3 && L <= 8 && off == last_off) return REUSE_COST;
+    return clen(L, off, lits);
+}
 static size_t litpen(size_t a, size_t b)
 {
     if (a <= 3) return b <= 3 ? 0 : 2;
@@ -153,7 +163,7 @@ static size_t litpen(size_t a, size_t b)
 static uint8_t *emit_lits(uint8_t *op, uint8_t *out, const uint8_t *ii, size_t t)
 {
     if (op == out && t <= 238) *op++ = (uint8_t)(17 + t);
-    else if (t <= 3) op[-2] |= (uint8_t)t;
+    else if (t <= 3) op[vz ? -1 : -2] |= (uint8_t)t;
     else if (t <= 18) *op++ = (uint8_t)(t - 3);
     else {
         size_t tt = t - 18;
@@ -164,8 +174,35 @@ static uint8_t *emit_lits(uint8_t *op, uint8_t *out, const uint8_t *ii, size_t t
     memcpy(op, ii, t);
     return op + t;
 }
+static uint8_t *emit_match_z(uint8_t *op, size_t L, size_t off, size_t lits)
+{
+    size_t o = off;
+    if (L >= 3 && L <= 8 && off == last_off) {          /* the previous offset again */
+        *op++ = (uint8_t)(((L - 1) << 5) | 0x1c);
+    } else if (L == 2) {
+        o -= 1; *op++ = (uint8_t)(o >> 6); *op++ = (uint8_t)((o & 63) << 2);
+    } else if (L <= 8 && off <= 1792) {
+        o -= 1; *op++ = (uint8_t)(((L - 1) << 5) | (o >> 6)); *op++ = (uint8_t)((o & 63) << 2);
+    } else if (L == 3 && lits >= 4 && off <= 1792 + 1024) {
+        o -= 1793; *op++ = (uint8_t)(o >> 6); *op++ = (uint8_t)((o & 63) << 2);
+    } else if (off <= 16384) {
+        o -= 1;
+        if (L - 2 <= 31) *op++ = (uint8_t)(32 | (L - 2));
+        else { size_t t = L - 2 - 31; *op++ = 32; while (t > 255) { t -= 255; *op++ = 0; } *op++ = (uint8_t)t; }
+        *op++ = (uint8_t)(o >> 6); *op++ = (uint8_t)((o << 2) & 255);
+    } else {
+        o -= 16384;
+        uint8_t hi = (uint8_t)((o >> 11) & 8);
+        if (L - 2 <= 7) *op++ = (uint8_t)(16 | hi | (L - 2));
+        else { size_t t = L - 2 - 7; *op++ = (uint8_t)(16 | hi); while (t > 255) { t -= 255; *op++ = 0; } *op++ = (uint8_t)t; }
+        *op++ = (uint8_t)((o >> 6) & 255); *op++ = (uint8_t)((o << 2) & 255);
+    }
+    last_off = off;
+    return op;
+}
 static uint8_t *emit_match(uint8_t *op, size_t L, size_t off, size_t lits)
 {
+    if (vz) return emit_match_z(op, L, off, lits);
     if (L == 2) {
         off -= 1;
         *op++ = (uint8_t)((off & 3) << 2); *op++ = (uint8_t)(off >> 2);
@@ -197,7 +234,7 @@ static int c999(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int
     mf_t m;
     size_t p = 0, lits = 0;
     uint8_t *op = dst;
-    size_t *mL, *mO;
+    size_t *mL, *mO, *mB;   /* mB: smallest offset reaching mL-1 (LZO1Z rule) */
 
     if (level < 1 || level > 9) return PLZO_E_INVALID_ARGUMENT;
     lv = plzo_999_levels[level];
@@ -206,7 +243,7 @@ static int c999(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int
     m.head4 = malloc(sizeof(int32_t) << H4BITS); m.head3 = malloc(sizeof(int32_t) << H3BITS);
     m.head2 = malloc(sizeof(int32_t) << 16);
     m.prev4 = malloc(sizeof(int32_t) * WSIZE); m.prev3 = malloc(sizeof(int32_t) * WSIZE);
-    mL = malloc(sizeof(size_t) * (slen + 1)); mO = malloc(sizeof(size_t) * (slen + 1));
+    mL = malloc(sizeof(size_t) * (slen + 1)); mO = malloc(sizeof(size_t) * (slen + 1)); mB = malloc(sizeof(size_t) * (slen + 1));
     if (!m.head4 || !m.head3 || !m.head2 || !m.prev4 || !m.prev3 || !mL || !mO) return PLZO_E_OUT_OF_MEMORY;
     memset(m.head4, 0xff, sizeof(int32_t) << H4BITS); memset(m.head3, 0xff, sizeof(int32_t) << H3BITS);
     memset(m.head2, 0xff, sizeof(int32_t) << 16);
@@ -221,6 +258,7 @@ static int c999(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int
         done[s_] = 1;                                                                       \
         mf_insert_upto(&m, s_);                                                             \
         mL[s_] = mf_find(&m, s_, (chain), &mO[s_], bo);                                     \
+        mB[s_] = (mL[s_] >= 4 && mL[s_] <= BOFF_MAX) ? bo[mL[s_] - 1] : 0;                 \
         last_len = mL[s_];                                                                  \
         if (lv.better && mL[s_] >= 10 && mL[s_] <= BOFF_MAX && mO[s_] > 16384 && bo[mL[s_] - 1] && bo[mL[s_] - 1] <= 16384) { \
             mL[s_]--; mO[s_] = bo[mL[s_]]; }                                                \
@@ -233,18 +271,28 @@ static int c999(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int
         SEARCH(p, plzo_999_REG && cut_next ? lv.max_chain / 4 : lv.max_chain); (void)prev_mlen; (void)cur_chain;
         cut_next = 0;
         L = mL[p]; off = mO[p];
+        if (vz && lv.better && (REUSE_MODE & 1) && last_off && last_off <= p && last_off <= MAX_OFF) {
+            /* LZO1Z at the "better match" levels: the previous offset (a 1-byte
+               code) when it reaches L-1 as the nearest such match, or more than L */
+            size_t lim = slen - p, l2 = 0;
+            if (lim > 9) lim = 9;
+            while (l2 < lim && src[p + l2] == src[p + l2 - last_off]) l2++;
+            if (l2 > L && l2 >= 3 && l2 <= 8 && last_off <= ALIM) { L = l2; off = last_off; }
+            else if (off != last_off && L >= 4 && L <= 9 && mB[p] == last_off) { L--; off = last_off; }
+        }
         if (!codable(L, off, lits) || (L == 2 && op == dst)) { if (plzo_999_REG == 2 && lv.try_lazy && L >= lv.good_length) cut_next = 1; p++; lits++; prev_mlen = 0; continue; }
-        for (size_t ahead = 1; ahead <= lv.try_lazy && L < lv.max_lazy; ahead++) {
+        for (size_t ahead = 1; ahead <= lv.try_lazy && L < lv.max_lazy &&
+             !((REUSE_MODE & 2) && vz && L >= 3 && L <= 8 && off == last_off); ahead++) {
             size_t L1, off1; long gain;
             if (p + ahead >= slen) break;
-            if (ahead >= 2 && clen(L, off, lits) < 3) break;
+            if (ahead >= 2 && clen_cur(L, off, lits) < 3) break;
             in_look = 1;
             SEARCH(p + ahead, (plzo_999_LOOKCUT == 1 ? L : last_len) >= lv.good_length ? lv.max_chain / 4 : lv.max_chain);
             in_look = 0;
             L1 = mL[p + ahead]; off1 = mO[p + ahead];
             if (L1 < 2) continue;
             gain = (long)ahead + (long)litpen(lits, lits + ahead)
-                 + 2 * ((long)clen(L1, off1, lits + ahead) - (long)clen(L, off, lits));
+                 + 2 * ((long)clen(L1, off1, lits + ahead) - (long)clen_cur(L, off, lits));
             if (gain < 0) gain = 0;
             if ((long)L1 >= (long)L + gain) { lazy = ahead; break; }
         }
@@ -258,7 +306,7 @@ static int c999(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int
     if (lits) op = emit_lits(op, dst, src + p - lits, lits);
     *op++ = 0x11; *op++ = 0; *op++ = 0;
     *dlen = (size_t)(op - dst);
-    free(m.head4); free(m.head3); free(m.head2); free(m.prev4); free(m.prev3); free(mL); free(mO); free(done);
+    free(m.head4); free(m.head3); free(m.head2); free(m.prev4); free(m.prev3); free(mL); free(mO); free(mB); free(done);
     return PLZO_OK;
 }
 
@@ -275,12 +323,18 @@ void plzo_999_set_level(int level, unsigned try_lazy, unsigned max_lazy, unsigne
 
 int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level)
 {
-    vy = 0;
+    vy = 0; vz = 0;
     return c999(src, slen, dst, dlen, level);
 }
 
 int plzo_1y_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level)
 {
-    vy = 1;
+    vy = 1; vz = 0;
+    return c999(src, slen, dst, dlen, level);
+}
+
+int plzo_1z_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level)
+{
+    vy = 0; vz = 1; last_off = 0;
     return c999(src, slen, dst, dlen, level);
 }

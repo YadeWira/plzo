@@ -31,7 +31,7 @@ type
   TLzoW = function(src: PByte; n: SizeUInt; dst: PByte; dlen: PSizeUInt; wrk: Pointer): Integer; cdecl;
   TLzoDictW = function(src: PByte; n: SizeUInt; dst: PByte; dlen: PSizeUInt; wrk: Pointer; dict: PByte; dictlen: SizeUInt): Integer; cdecl;
 
-  TCompKind = (ck1x1, ck1y1, ck1x999, ck1y999, ck1b, ck1c, ck1c999, ck1, ck1a, ck1_99, ck1a_99,
+  TCompKind = (ck1x1, ck1y1, ck1x999, ck1y999, ck1z999, ck1b, ck1c, ck1c999, ck1, ck1a, ck1_99, ck1a_99,
     ck1f1, ck1f999, ck2a999);
   TCompItem = record
     kind: TCompKind;
@@ -47,7 +47,7 @@ var
   rs: QWord = 88172645463325252;
   anyDiff: Boolean = False;
   c_1x1: TCCompBits; c_1y1: TCCompW;
-  c_1x999, c_1y999: TCCompLvl;
+  c_1x999, c_1y999, c_1z999: TCCompLvl;
   c_1b, c_1c: TCCompWL;
   c_1c999, c_2a999: TCComp;
   c_1, c_1a, c_1_99, c_1a_99, c_1f1, c_1f999: TCCompW;
@@ -96,6 +96,7 @@ begin
   c_1y1 := TCCompW(Sym(lib, 'plzo_1y_1_compress'));
   c_1x999 := TCCompLvl(Sym(lib, 'plzo_1x_999_compress_level'));
   c_1y999 := TCCompLvl(Sym(lib, 'plzo_1y_999_compress_level'));
+  c_1z999 := TCCompLvl(Sym(lib, 'plzo_1z_999_compress_level'));
   c_1b := TCCompWL(Sym(lib, 'plzo_1b_compress'));
   c_1c := TCCompWL(Sym(lib, 'plzo_1c_compress'));
   c_1c999 := TCComp(Sym(lib, 'plzo_1c_999_compress'));
@@ -156,6 +157,7 @@ begin
   AddItem(ck1y1, 0, 'lzo1y_1');
   for l := 1 to 9 do AddItem(ck1x999, l, 'lzo1x_999 L' + IntToStr(l));
   for l := 1 to 9 do AddItem(ck1y999, l, 'lzo1y_999 L' + IntToStr(l));
+  for l := 1 to 9 do AddItem(ck1z999, l, 'lzo1z_999 L' + IntToStr(l));
   for l := 1 to 9 do AddItem(ck1b, l, 'lzo1b_' + IntToStr(l));
   AddItem(ck1b, 99, 'lzo1b_99'); AddItem(ck1b, 999, 'lzo1b_999');
   for l := 1 to 9 do AddItem(ck1c, l, 'lzo1c_' + IntToStr(l));
@@ -173,6 +175,7 @@ begin
     ck1y1: Result := c_1y1(src, n, dst, @dlen, @wrkC[0]);
     ck1x999: Result := c_1x999(src, n, dst, @dlen, it.level);
     ck1y999: Result := c_1y999(src, n, dst, @dlen, it.level);
+    ck1z999: Result := c_1z999(src, n, dst, @dlen, it.level);
     ck1b: Result := c_1b(src, n, dst, @dlen, nil, it.level);
     ck1c: Result := c_1c(src, n, dst, @dlen, nil, it.level);
     ck1c999: Result := c_1c999(src, n, dst, @dlen);
@@ -199,6 +202,7 @@ begin
     ck1y1: m := pm1Y_1;
     ck1x999: m := pm1X_999;
     ck1y999: m := pm1Y_999;
+    ck1z999: m := pm1Z_999;
     ck1b: m := pm1B;
     ck1c: m := pm1C;
     ck1c999: m := pm1C_999;
@@ -344,7 +348,7 @@ begin
     n := FuzzSize;
     GenData(data, n);
     for i := 0 to High(items) do
-      if (items[i].kind in [ck1x999, ck1y999]) and (items[i].level >= 8) and (n > 40000) and (it mod 4 <> 0) then
+      if (items[i].kind in [ck1x999, ck1y999, ck1z999]) and (items[i].level >= 8) and (n > 40000) and (it mod 4 <> 0) then
         continue   { keep the run time bounded }
       else
         CompareComp(items[i], @data[0], n);
