@@ -21,7 +21,8 @@ somebody else's format, and what will be frozen and when.
   `lzo1x_1`, `lzo1x_1_11`, `lzo1x_1_12`, `lzo1x_1_15`, `lzo1y_1`, `lzo1`,
   `lzo1a`, `lzo1f_1`, `lzo1f_999`, `lzo1c_999`, `lzo2a_999`, `lzo1b_999`,
   `lzo1b`/`lzo1c` levels 1-5 and 7, `lzo1x_optimize`, and the levels 1-4
-  of `lzo1x_999`, `lzo1y_999` and `lzo1z_999`.
+  of `lzo1x_999`, `lzo1y_999` and `lzo1z_999` (also with a preset
+  dictionary, `*_999_compress_dict`).
 - **The other compressors** (`lzo1x_999` and `lzo1y_999` levels 5-9,
   `lzo1z_999` 5-9, `lzo1b`/`lzo1c` 6, 8, 9, 99, `lzo1_99`, `lzo1a_99`)
   always write valid streams; their bytes may change between releases,

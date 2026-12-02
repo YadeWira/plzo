@@ -42,6 +42,9 @@ int plzo_1x_1_compress_bits(const uint8_t *src, size_t slen, uint8_t *dst, size_
 int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level);
 int plzo_1y_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level);
 int plzo_1z_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level);
+/* variant 0 LZO1X, 1 LZO1Y, 2 LZO1Z; dict: preset dictionary (its last 0xbfff bytes) */
+int plzo_999_compress_dict(int variant, const uint8_t *src, size_t slen, const uint8_t *dict,
+                           size_t dictlen, uint8_t *dst, size_t *dlen, int level);
 /* byte-exact equivalents of lzo1c_999_compress / lzo2a_999_compress
    (no work memory argument; return PLZO_OK or PLZO_E_OUT_OF_MEMORY).
    dst needs room for slen + slen/8 + 64 bytes in the worst case. */

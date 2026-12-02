@@ -228,11 +228,12 @@ static uint8_t *emit_match(uint8_t *op, size_t L, size_t off, size_t lits)
     return op;
 }
 
-static int c999(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level)
+/* src[0 .. base) is a preset dictionary: indexed, never written out */
+static int c999(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level, size_t base)
 {
     lvl_t lv;
     mf_t m;
-    size_t p = 0, lits = 0;
+    size_t p = base, lits = 0;
     uint8_t *op = dst;
     size_t *mL, *mO, *mB;   /* mB: smallest offset reaching mL-1 (LZO1Z rule) */
 
@@ -280,7 +281,7 @@ static int c999(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int
             if (l2 > L && l2 >= 3 && l2 <= 8 && last_off <= ALIM) { L = l2; off = last_off; }
             else if (off != last_off && L >= 4 && L <= 9 && mB[p] == last_off) { L--; off = last_off; }
         }
-        if (!codable(L, off, lits) || (L == 2 && op == dst)) { if (plzo_999_REG == 2 && lv.try_lazy && L >= lv.good_length) cut_next = 1; p++; lits++; prev_mlen = 0; continue; }
+        if (!codable(L, off, lits) || (L == 2 && op == dst) || (op == dst && lits == 0)) { if (plzo_999_REG == 2 && lv.try_lazy && L >= lv.good_length) cut_next = 1; p++; lits++; prev_mlen = 0; continue; }
         for (size_t ahead = 1; ahead <= lv.try_lazy && L < lv.max_lazy &&
              !((REUSE_MODE & 2) && vz && L >= 3 && L <= 8 && off == last_off); ahead++) {
             size_t L1, off1; long gain;
@@ -324,17 +325,37 @@ void plzo_999_set_level(int level, unsigned try_lazy, unsigned max_lazy, unsigne
 int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level)
 {
     vy = 0; vz = 0;
-    return c999(src, slen, dst, dlen, level);
+    return c999(src, slen, dst, dlen, level, 0);
 }
 
 int plzo_1y_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level)
 {
     vy = 1; vz = 0;
-    return c999(src, slen, dst, dlen, level);
+    return c999(src, slen, dst, dlen, level, 0);
 }
 
 int plzo_1z_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level)
 {
     vy = 0; vz = 1; last_off = 0;
-    return c999(src, slen, dst, dlen, level);
+    return c999(src, slen, dst, dlen, level, 0);
+}
+
+/* with a preset dictionary (lzo1x/1y/1z_999_compress_level's dict): the
+   dictionary's last 0xbfff bytes precede the input */
+int plzo_999_compress_dict(int variant, const uint8_t *src, size_t slen, const uint8_t *dict,
+                           size_t dlen_, uint8_t *dst, size_t *dlen, int level)
+{
+    uint8_t *buf; int r;
+    if (dlen_ > MAX_OFF) { dict += dlen_ - MAX_OFF; dlen_ = MAX_OFF; }
+    if (!dict || !dlen_) {
+        vy = variant == 1; vz = variant == 2; last_off = 0;
+        return c999(src, slen, dst, dlen, level, 0);
+    }
+    buf = malloc(dlen_ + slen + 1);
+    if (!buf) return PLZO_E_OUT_OF_MEMORY;
+    memcpy(buf, dict, dlen_); memcpy(buf + dlen_, src, slen);
+    vy = variant == 1; vz = variant == 2; last_off = 0;
+    r = c999(buf, dlen_ + slen, dst, dlen, level, dlen_);
+    free(buf);
+    return r;
 }

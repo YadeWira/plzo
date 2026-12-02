@@ -24,6 +24,10 @@ function Lzo1y999Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: Size
   level: Integer = 8): Integer;
 function Lzo1z999Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUInt;
   level: Integer = 8): Integer;
+{ variant 0 LZO1X, 1 LZO1Y, 2 LZO1Z, with a preset dictionary (its last
+  0xbfff bytes count), as lzo1x_999_compress_level with a dict }
+function Lzo999CompressDict(variant: Integer; src: PByte; slen: SizeUInt; dict: PByte;
+  dictlen: SizeUInt; dst: PByte; var dlen: SizeUInt; level: Integer = 8): Integer;
 
 implementation
 
@@ -337,7 +341,7 @@ begin
 end;
 
 function C999(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUInt;
-  level: Integer; variant: Integer): Integer;
+  level: Integer; variant: Integer; base: SizeUInt = 0): Integer;
 var
   lv: TLvl;
   m: TCtx;
@@ -400,7 +404,7 @@ begin
     FillChar(m.head2^, SizeOf(LongInt) shl 16, $ff);
     FillChar(done^, slen + 1, 0);
     FillChar(mO^, SizeOf(SizeUInt) * (slen + 1), 0);
-    p := 0; lits := 0; op := dst;
+    p := base; lits := 0; op := dst;
     lastLen := 0;
     cutNext := False;
     while p < slen do
@@ -421,7 +425,7 @@ begin
         else if (off <> m.lastOff) and (L >= 4) and (L <= 9) and (mB[p] = m.lastOff) then
         begin Dec(L); off := m.lastOff; end;
       end;
-      if (not Codable(m, L, off, lits)) or ((L = 2) and (op = dst)) then
+      if (not Codable(m, L, off, lits)) or ((L = 2) and (op = dst)) or ((op = dst) and (lits = 0)) then
       begin
         if (CFG_REG = 2) and (lv.try_lazy <> 0) and (L >= lv.good_length) then cutNext := True;
         Inc(p); Inc(lits);
@@ -474,6 +478,21 @@ function Lzo1x999Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: Size
   level: Integer): Integer;
 begin
   Result := C999(src, slen, dst, dlen, level, 0);
+end;
+
+function Lzo999CompressDict(variant: Integer; src: PByte; slen: SizeUInt; dict: PByte;
+  dictlen: SizeUInt; dst: PByte; var dlen: SizeUInt; level: Integer): Integer;
+var
+  buf: PByte;
+begin
+  if dictlen > MAX_OFF then begin Inc(dict, dictlen - MAX_OFF); dictlen := MAX_OFF; end;
+  if (dict = nil) or (dictlen = 0) then exit(C999(src, slen, dst, dlen, level, variant, 0));
+  buf := PlzoGetMem(dictlen + slen + 1);
+  if buf = nil then exit(PLZO_E_OUT_OF_MEMORY);
+  Move(dict^, buf^, dictlen);
+  if slen > 0 then Move(src^, buf[dictlen], slen);
+  Result := C999(buf, dictlen + slen, dst, dlen, level, variant, dictlen);
+  PlzoFreeMem(buf);
 end;
 
 function Lzo1z999Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUInt;
