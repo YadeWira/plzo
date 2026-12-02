@@ -27,7 +27,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y --no-install-recommends fp-compiler fp-units-rtl
           make cli
           ./build/plzo selftest -q | tail -1
-          ./build/plzo selftest -q | grep -q "0 failures, digest FCDF3D01"
+          ./build/plzo selftest -q | grep -q "0 failures, digest A6EE854D"
           ./build/plzo a -q Makefile && ./build/plzo t Makefile.lzo
           bash tests/cli.sh ./build/plzo /tmp/plzo-cli
       - name: plugins (7-Zip and zpaq-std)
@@ -55,7 +55,7 @@ jobs:
           if [ "$(uname -m)" = "x86_64" ] && [ -z "${{ matrix.noasm }}" ]; then ASM=asm/plzo_1x_d_x64.S; DEF=-DPLZO_ASM_X64; fi
           cc -std=c99 -O2 ${{ matrix.cflags }} $DEF -Ic -o selftest tests/selftest.c $SRC $ASM
           ./selftest | tail -1
-          ./selftest | grep -q "0 failures, digest fcdf3d01"
+          ./selftest | grep -q "0 failures, digest a6ee854d"
 
   windows:
     strategy:
@@ -82,4 +82,4 @@ jobs:
           if [ -n "${{ matrix.asm }}" ]; then ASM=asm/plzo_1x_d_x64.S; DEF=-DPLZO_ASM_X64; fi
           gcc -std=c99 -O2 $DEF -Ic -o selftest.exe tests/selftest.c $SRC $ASM
           ./selftest.exe | tail -1
-          ./selftest.exe | grep -q "0 failures, digest fcdf3d01"
+          ./selftest.exe | grep -q "0 failures, digest a6ee854d"

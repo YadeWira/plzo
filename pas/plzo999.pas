@@ -1,15 +1,11 @@
 { plzo - LZO1X-999 / LZO1Y-999 compatible compressor (levels 1..9), native
-  FreePascal port of c/plzo_1x_999.c. Output is byte-identical to the C code
-  (including its known residual differences from liblzo2).
+  FreePascal port of c/plzo_1x_999.c; byte-identical to it (and to LZO 2.10).
   The C code keeps some per-call state in thread-local statics; here all
   state lives in a per-call context record, so the functions are reentrant.
-  The C test hooks (plzo_999_set_*) are not ported: their default values
-  are compiled in.
   SPDX-License-Identifier: MIT }
 unit plzo999;
 
 {$mode objfpc}{$H+}{$goto on}{$pointermath on}{$R-}{$Q-}
-{$warn 6018 off}  { unreachable code: branches of the compiled-in C tunables }
 
 interface
 
@@ -39,11 +35,6 @@ const
   WMASK    = WSIZE - 1;
   H3BITS   = 14;
   BOFF_MAX = 34;
-  { defaults of the C tunables (plzo_999_DG / DMODE / LOOKCUT / REG) }
-  CFG_DG      = 0;
-  CFG_DMODE   = 1;
-  CFG_LOOKCUT = 1;
-  CFG_REG     = 0;
 
 type
   TLvl = record
@@ -69,8 +60,9 @@ type
     inp: PByte;
     n, inserted: SizeUInt;
     head3, head2, prev3: PLongInt;
-    curDg: LongWord;
-    inLook, vy, vz: Boolean;
+    best: PLongWord;             { per position: length its own search found;
+                                   $ffffffff for a position never searched }
+    vy, vz: Boolean;
     lastOff: SizeUInt;           { LZO1Z: offset of the previous match }
     m2Len, m2Off, m1lOff: SizeUInt;
   end;
@@ -112,6 +104,8 @@ end;
 
 { longest match at p (smallest offset among longest); bo[len] receives the
   smallest offset seen that reaches len (2..BOFF_MAX), 0 if none.
+  Observed stop rule: when a candidate q gives a new longest match that is
+  longer than what q's own search found (m.best[q]), the search ends there.
   offOut is left untouched when fewer than 2 bytes remain (as in C). }
 function MfFind(var m: TCtx; p: SizeUInt; maxChain: LongWord; var offOut: SizeUInt;
   var bo: TBo): SizeUInt;
@@ -120,8 +114,7 @@ var
   lim, best, boff, l, k, kmax: SizeUInt;
   key: LongWord;
   q: LongInt;
-  chain, used, tot: LongWord;
-  cut: Boolean;
+  chain: LongWord;
   i: Integer;
 begin
   inp := m.inp; cur := inp + p;
@@ -133,12 +126,11 @@ begin
   begin
     key := cur[0] or (LongWord(cur[1]) shl 8) or (LongWord(cur[2]) shl 16);
     q := m.head3[H3(key)];
-    chain := maxChain; cut := False; used := 0;
+    chain := maxChain;
     while (q >= 0) and (p - SizeUInt(q) <= MAX_OFF) do
     begin
       if chain = 0 then break;
       Dec(chain);
-      Inc(used);
       if (inp[q] or (LongWord(inp[q + 1]) shl 8) or (LongWord(inp[q + 2]) shl 16)) = key then
       begin
         l := 3 + MLen(inp + q + 3, cur + 3, lim - 3);
@@ -152,17 +144,7 @@ begin
         if l > best then
         begin
           best := l; boff := p - SizeUInt(q);
-          if l = lim then break;
-        end;
-        if (not cut) and (m.curDg <> 0) and m.inLook and (best >= m.curDg) then
-        begin
-          cut := True;
-          if CFG_DMODE = 1 then chain := chain div 4
-          else
-          begin
-            tot := maxChain div 4;
-            if tot > used then chain := tot - used else chain := 0;
-          end;
+          if (l = lim) or (l > m.best[q]) then break;
         end;
       end;
       q := m.prev3[SizeUInt(q) and WMASK];
@@ -176,6 +158,12 @@ begin
   end;
   offOut := boff;
   Result := best;
+end;
+
+{ LZO1Z's 1-byte code: the previous offset again }
+function Reuse(const m: TCtx; L, off: SizeUInt): Boolean; inline;
+begin
+  Result := m.vz and (L >= 3) and (L <= 8) and (off = m.lastOff);
 end;
 
 function Codable(const m: TCtx; L, off, lits: SizeUInt): Boolean; inline;
@@ -204,7 +192,7 @@ end;
   the reference counts it as costing nothing, and only for the current match }
 function CLenCur(const m: TCtx; L, off, lits: SizeUInt): SizeUInt;
 begin
-  if m.vz and (L >= 3) and (L <= 8) and (off = m.lastOff) then exit(0);
+  if Reuse(m, L, off) then exit(0);
   Result := CLen(m, L, off, lits);
 end;
 
@@ -239,7 +227,7 @@ var
   hi: Byte;
 begin
   o := off;
-  if (L >= 3) and (L <= 8) and (off = m.lastOff) then
+  if Reuse(m, L, off) then
   begin
     op^ := Byte(((L - 1) shl 5) or $1c); Inc(op);
   end
@@ -340,20 +328,66 @@ begin
   Result := op;
 end;
 
+{ Levels 8 and 9, on each search's result (L, off) with bo from MfFind:
+  - LZO1Z: a match on the previous offset (1-byte code) is kept as is;
+  - L >= 10 beyond 16384 (M4 with an extra length byte): L-1 at the nearest
+    offset reaching it if that is within 16384; then, if (L-1, that offset)
+    is not an M2, L-2 at the nearest offset reaching it if that one is an M2
+    offset and nearer;
+  - otherwise an M2-sized match beyond M2's offsets: L-1 if an M2 offset reaches it. }
+procedure Better(const m: TCtx; var L, off: SizeUInt; const bo: TBo);
+var
+  l9, o9: SizeUInt;
+begin
+  if Reuse(m, L, off) then exit;
+  if (L >= 10) and (L <= BOFF_MAX) and (off > 16384) then
+  begin
+    l9 := L - 1;
+    if bo[l9] <> 0 then o9 := bo[l9] else o9 := off;
+    if o9 <= 16384 then begin L := l9; off := o9; end;
+    if (l9 <= m.m2Len + 1) and ((o9 > m.m2Off) or (l9 > m.m2Len)) and (bo[l9 - 1] <> 0) and
+       (bo[l9 - 1] <= m.m2Off) and (bo[l9 - 1] < o9) then
+    begin
+      L := l9 - 1; off := bo[l9 - 1];
+    end;
+  end
+  else if (L >= 4) and (L <= m.m2Len + 1) and (off > m.m2Off) and (bo[L - 1] <> 0) and
+          (bo[L - 1] <= m.m2Off) then
+  begin
+    Dec(L); off := bo[L];
+  end;
+end;
+
+{ LZO1Z at levels 8-9: (L, off) -> (L-1, previous offset) when nearest, the
+  smallest offset reaching L-1, is the previous offset. True when it did: the
+  reference then emits it even where a 3-byte match would not be codable. }
+function ZReuse(const m: TCtx; var L, off: SizeUInt; q, nearest: SizeUInt; betterLv: LongWord): Boolean;
+begin
+  Result := False;
+  if (not m.vz) or (betterLv = 0) or (m.lastOff = 0) or (m.lastOff > q) or (m.lastOff > MAX_OFF) then exit;
+  if (off <> m.lastOff) and (L >= 4) and (L <= 9) and (nearest = m.lastOff) then
+  begin
+    Dec(L); off := m.lastOff; Result := True;
+  end;
+end;
+
 function C999(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUInt;
   level: Integer; variant: Integer; base: SizeUInt = 0): Integer;
 var
   lv: TLvl;
   m: TCtx;
-  p, lits, L, off, lazy, ahead, L1, off1, lastLen: SizeUInt;
+  p, lits, L, off, lazy, ahead, L1, off1, nearest: SizeUInt;
   op: PByte;
-  mL, mO, mB: PSizeUInt;
-  l2, lim: SizeUInt;
+  { per searched position: mL/mO the match after the better-match rules,
+    mR the raw length, mF the smallest offset reaching mL-1 (LZO1Z rule) }
+  mL, mO, mR, mF: PSizeUInt;
   done: PByte;
-  cutNext, cont: Boolean;
+  fromLazy, fl, z, keep: Boolean;
   gain: PtrInt;
   chainArg: LongWord;
 
+  { one search per position (the first one, by the current or the lookahead
+    step), then the "better match" rules of levels 8 and 9 }
   procedure Search(q: SizeUInt; chain: LongWord);
   var
     bo: TBo;
@@ -362,25 +396,16 @@ var
     done[q] := 1;
     MfInsertUpto(m, q);
     mL[q] := MfFind(m, q, chain, mO[q], bo);
-    if (mL[q] >= 4) and (mL[q] <= BOFF_MAX) then mB[q] := bo[mL[q] - 1] else mB[q] := 0;
-    lastLen := mL[q];
-    if (lv.better <> 0) and (mL[q] >= 10) and (mL[q] <= BOFF_MAX) and (mO[q] > 16384) and
-       (bo[mL[q] - 1] <> 0) and (bo[mL[q] - 1] <= 16384) then
-    begin
-      Dec(mL[q]); mO[q] := bo[mL[q]];
-    end;
-    if (lv.better <> 0) and (mL[q] >= 4) and (mL[q] <= m.m2Len + 1) and (mO[q] > m.m2Off) and
-       (bo[mL[q] - 1] <> 0) and (bo[mL[q] - 1] <= m.m2Off) then
-    begin
-      Dec(mL[q]); mO[q] := bo[mL[q]];
-    end;
+    mR[q] := mL[q];
+    m.best[q] := LongWord(mL[q]);
+    if lv.better <> 0 then Better(m, mL[q], mO[q], bo);
+    if (mL[q] >= 4) and (mL[q] <= BOFF_MAX) then mF[q] := bo[mL[q] - 1] else mF[q] := 0;
   end;
 
 begin
   if (level < 1) or (level > 9) then exit(PLZO_E_INVALID_ARGUMENT);
   lv := Levels[level];
   FillChar(m, SizeOf(m), 0);
-  m.curDg := CFG_DG;
   m.vy := variant = 1; m.vz := variant = 2; m.lastOff := 0;
   if m.vy then begin m.m2Len := 14; m.m2Off := 1024; end
   else if m.vz then begin m.m2Len := 8; m.m2Off := 1792; end
@@ -390,11 +415,14 @@ begin
   m.head3 := PlzoGetMem(SizeOf(LongInt) shl H3BITS);
   m.head2 := PlzoGetMem(SizeOf(LongInt) shl 16);
   m.prev3 := PlzoGetMem(SizeOf(LongInt) * WSIZE);
+  m.best := PlzoGetMem(SizeOf(LongWord) * (slen + 1));
   mL := PlzoGetMem(SizeOf(SizeUInt) * (slen + 1));
   mO := PlzoGetMem(SizeOf(SizeUInt) * (slen + 1));
-  mB := PlzoGetMem(SizeOf(SizeUInt) * (slen + 1));
+  mR := PlzoGetMem(SizeOf(SizeUInt) * (slen + 1));
+  mF := PlzoGetMem(SizeOf(SizeUInt) * (slen + 1));
   done := PlzoGetMem(slen + 1);
-  if (m.head3 = nil) or (m.head2 = nil) or (m.prev3 = nil) or (mL = nil) or (mO = nil) or (mB = nil) or (done = nil) then
+  if (m.head3 = nil) or (m.head2 = nil) or (m.prev3 = nil) or (m.best = nil) or (mL = nil) or
+     (mO = nil) or (mR = nil) or (mF = nil) or (done = nil) then
   begin
     Result := PLZO_E_OUT_OF_MEMORY;
   end
@@ -402,47 +430,40 @@ begin
   begin
     FillChar(m.head3^, SizeOf(LongInt) shl H3BITS, $ff);
     FillChar(m.head2^, SizeOf(LongInt) shl 16, $ff);
+    FillChar(m.best^, SizeOf(LongWord) * (slen + 1), $ff);
     FillChar(done^, slen + 1, 0);
     FillChar(mO^, SizeOf(SizeUInt) * (slen + 1), 0);
     p := base; lits := 0; op := dst;
-    lastLen := 0;
-    cutNext := False;
+    fromLazy := False;
     while p < slen do
     begin
       lazy := 0;
-      if (CFG_REG <> 0) and cutNext then chainArg := lv.max_chain div 4 else chainArg := lv.max_chain;
-      Search(p, chainArg);
-      cutNext := False;
+      fl := fromLazy; fromLazy := False;
+      Search(p, lv.max_chain);
       L := mL[p]; off := mO[p];
-      if m.vz and (lv.better <> 0) and (m.lastOff <> 0) and (m.lastOff <= p) and (m.lastOff <= MAX_OFF) then
+      { LZO1Z, levels 8-9: the previous offset when it is the nearest offset
+        reaching L-1. The raw length counts, unless p was reached by a lazy
+        step (then the length after the better-match rules does). }
+      if fl or (mR[p] = mL[p]) then nearest := mF[p] else nearest := 0;
+      z := ZReuse(m, L, off, p, nearest, lv.better);
+      if ((not Codable(m, L, off, lits)) and not z) or ((L = 2) and (op = dst)) or ((op = dst) and (lits = 0)) then
       begin
-        { LZO1Z at the "better match" levels: the previous offset when it is
-          longer, or when it is the nearest offset reaching L-1 }
-        lim := slen - p; if lim > 9 then lim := 9;
-        l2 := 0;
-        while (l2 < lim) and (src[p + l2] = src[p + l2 - m.lastOff]) do Inc(l2);
-        if (l2 > L) and (l2 >= 3) and (l2 <= 8) then begin L := l2; off := m.lastOff; end
-        else if (off <> m.lastOff) and (L >= 4) and (L <= 9) and (mB[p] = m.lastOff) then
-        begin Dec(L); off := m.lastOff; end;
-      end;
-      if (not Codable(m, L, off, lits)) or ((L = 2) and (op = dst)) or ((op = dst) and (lits = 0)) then
-      begin
-        if (CFG_REG = 2) and (lv.try_lazy <> 0) and (L >= lv.good_length) then cutNext := True;
         Inc(p); Inc(lits);
         continue;
       end;
+      { a reuse is kept, but the reference still searches the position ahead }
+      keep := Reuse(m, L, off);
       ahead := 1;
-      while (ahead <= lv.try_lazy) and (L < lv.max_lazy) and
-            not (m.vz and (L >= 3) and (L <= 8) and (off = m.lastOff)) do
+      while (ahead <= lv.try_lazy) and (L < lv.max_lazy) do
       begin
         if p + ahead >= slen then break;
         if (ahead >= 2) and (CLenCur(m, L, off, lits) < 3) then break;
-        m.inLook := True;
-        if CFG_LOOKCUT = 1 then cont := L >= lv.good_length else cont := lastLen >= lv.good_length;
-        if cont then chainArg := lv.max_chain div 4 else chainArg := lv.max_chain;
+        if L >= lv.good_length then chainArg := lv.max_chain div 4 else chainArg := lv.max_chain;
         Search(p + ahead, chainArg);
-        m.inLook := False;
+        if keep then break;
         L1 := mL[p + ahead]; off1 := mO[p + ahead];
+        if mR[p + ahead] = mL[p + ahead] then nearest := mF[p + ahead] else nearest := 0;
+        ZReuse(m, L1, off1, p + ahead, nearest, lv.better);
         if L1 >= 2 then
         begin
           gain := PtrInt(ahead) + PtrInt(LitPen(lits, lits + ahead))
@@ -457,12 +478,11 @@ begin
         L := lazy
       else if lazy <> 0 then
       begin
-        Inc(p, lazy); Inc(lits, lazy);
+        Inc(p, lazy); Inc(lits, lazy); fromLazy := True;
         continue;
       end;
       if lits <> 0 then op := EmitLits(op, dst, src + p - lits, lits, m.vz);
       op := EmitMatch(m, op, L, off, lits);
-      if (lv.try_lazy <> 0) and (L >= lv.max_lazy) and (L >= lv.good_length) then cutNext := True;
       Inc(p, L); lits := 0;
     end;
     if lits <> 0 then op := EmitLits(op, dst, src + p - lits, lits, m.vz);
@@ -470,8 +490,8 @@ begin
     dlen := SizeUInt(op - dst);
     Result := PLZO_OK;
   end;
-  PlzoFreeMem(m.head3); PlzoFreeMem(m.head2); PlzoFreeMem(m.prev3);
-  PlzoFreeMem(mL); PlzoFreeMem(mO); PlzoFreeMem(mB); PlzoFreeMem(done);
+  PlzoFreeMem(m.head3); PlzoFreeMem(m.head2); PlzoFreeMem(m.prev3); PlzoFreeMem(m.best);
+  PlzoFreeMem(mL); PlzoFreeMem(mO); PlzoFreeMem(mR); PlzoFreeMem(mF); PlzoFreeMem(done);
 end;
 
 function Lzo1x999Compress(src: PByte; slen: SizeUInt; dst: PByte; var dlen: SizeUInt;

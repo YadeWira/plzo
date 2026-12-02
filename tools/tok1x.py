@@ -12,9 +12,11 @@ def tokens(s, variant='x'):
                     while s[ip]==0: ip+=1; z+=1
                     t=15+255*z+s[ip]; ip+=1
                 t+=3; res.append(('L',t,0,0,op)); ip+=t; op+=t; state=4; continue
-            n=s[ip]; ip+=1; off=(t>>2)+(n<<2)+(2049 if state==4 else 1); ln=3 if state==4 else 2; lits=t&3; kind='M1L' if state==4 else 'M1'
+            n=s[ip]; ip+=1; off=(t>>2)+(n<<2)+(((1025 if variant=='y' else 2049)) if state==4 else 1); ln=3 if state==4 else 2; lits=t&3; kind='M1L' if state==4 else 'M1'
         elif t>=64:
-            n=s[ip]; ip+=1; ln=(t>>5)+1; off=1+((t>>2)&7)+(n<<3); lits=t&3; kind='M2'
+            n=s[ip]; ip+=1; lits=t&3; kind='M2'
+            if variant=='y': ln=(t>>4)-1; off=1+((t>>2)&3)+(n<<2)
+            else: ln=(t>>5)+1; off=1+((t>>2)&7)+(n<<3)
         else:
             if t>=32:
                 ln=t&31; kind='M3'

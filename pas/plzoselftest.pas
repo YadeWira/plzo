@@ -1,7 +1,7 @@
 { plzo selftest (doc/CLI.md): every LZO method of the library, compressed
   and decoded back on generated data (the same generator, sizes and order
   as tests/selftest.c), and a digest of every compressed byte: a build
-  that prints another digest than FCDF3D01 writes other bytes (CI checks
+  that prints another digest than A6EE854D writes other bytes (CI checks
   it on every platform). Then the lzop container: the same data through
   a's writer, its check and x's reader. The Pascal build has one path
   only (plain).

@@ -42,7 +42,7 @@ record*
 |---|---|---|
 | 1, LZO1X-1 | `lzo1x_1` | yes |
 | 2, LZO1X-1(15) | `lzo1x_1_15` | yes |
-| 3, LZO1X-999 | `lzo1x_999` at the header's level, then `lzo1x_optimize` | not yet: its blocks stay RAW |
+| 3, LZO1X-999 | `lzo1x_999` at the header's level, then `lzo1x_optimize` (exact) | not yet: the codec keeps its blocks RAW until it is |
 
 ## The block's ZPAQL
 

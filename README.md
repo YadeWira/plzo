@@ -52,10 +52,9 @@ files (up to 200 KB each) from all 11 categories of a 93 GB collection.
 |---|---|
 | decoders, all 9 formats (C, Pascal; LZO1X also in assembly) | same return code, same bytes, also on damaged and truncated streams (10^5 to 10^6 fuzz cases each) |
 | `lzo1x_1`, `_1_11`, `_1_12`, `_1_15`, `lzo1y_1`, `lzo1`, `lzo1a`, `lzo1f_1`, `lzo1f_999`, `lzo1c_999`, `lzo2a_999`, `lzo1b_999`, `lzo1b`/`lzo1c` levels 1-5 and 7, `lzo1x_optimize` | byte-identical on the whole corpus and on fuzz inputs |
-| `lzo1x_999`, `lzo1y_999`, `lzo1z_999`, levels 1-4 | byte-identical (438/438 files) |
-| `lzo1x_999` / `lzo1y_999` levels 5-9 (`lzo1x_999_compress` is 8); `lzo1z_999` 5-9 | 64-84 % of files identical; the others valid, different bytes |
+| `lzo1x_999`, `lzo1y_999`, `lzo1z_999`, levels 1-9 (`lzo1x_999_compress` is 8), also with a preset dictionary | byte-identical (438/438 files, and 1500 more at 256 KB; [doc/COMPRESSOR-1X-999.md](doc/COMPRESSOR-1X-999.md)) |
 | `lzo1b`/`lzo1c` levels 6, 8, 9, 99; `lzo1_99`, `lzo1a_99` | valid streams, mostly different bytes |
-| `.lzo` files (lzop) | every file lzop writes is read; `plzo a` writes lzop's file byte for byte for `-1` to `-6` (and `-7` to `-9` where LZO1X-999 is exact) |
+| `.lzo` files (lzop) | every file lzop writes is read; `plzo a` writes lzop's file byte for byte for `-1` to `-9` |
 | the LZO 2.10 C API and a `liblzo2.so.2` drop-in | every function, same names, types and values |
 
 ## Install
@@ -63,7 +62,7 @@ files (up to 200 KB each) from all 11 categories of a 93 GB collection.
 Not released yet: build it (below). It runs on Linux (x86-64, x86, arm64),
 macOS (Apple silicon) and Windows (x64, x86), tested by CI on each, and on
 Windows 10 and XP in VMs; every build writes the same bytes (the selftest's
-digest, `FCDF3D01`, is checked on each). The command:
+digest, `A6EE854D`, is checked on each). The command:
 [doc/CLI.md](doc/CLI.md).
 
 ## Against other compressors
@@ -106,7 +105,8 @@ byte at extraction. A mixed folder of 60 files (40 `.lzo` made by lzop
 | `-m1` | 9,881,220 B | 8,837,234 B | 10.6 % smaller |
 
 Blocks of LZO1X-999 (`lzop -7` to `-9`, squashfs, JFFS2, UBIFS) are not
-taken yet: they wait for LZO1X-999 levels 5-9 to be exact.
+taken yet: plzo now rebuilds them exactly, but the block's ZPAQL decoder
+(what lets any zpaq extract it) does not have LZO1X-999 yet.
 
 ## In 7-Zip and zpaq-std
 
@@ -135,6 +135,7 @@ Formats: [FORMAT-1-1A-2A.md](doc/FORMAT-1-1A-2A.md),
 [FORMAT-1B-1C-1F.md](doc/FORMAT-1B-1C-1F.md),
 [FORMAT-LZOP.md](doc/FORMAT-LZOP.md), [FORMAT-7Z.md](doc/FORMAT-7Z.md),
 [FORMAT-SA.md](doc/FORMAT-SA.md). Compressors:
+[COMPRESSOR-1X-999.md](doc/COMPRESSOR-1X-999.md),
 [COMPRESSOR-1C-2A.md](doc/COMPRESSOR-1C-2A.md),
 [COMPRESSOR-1B-1C.md](doc/COMPRESSOR-1B-1C.md),
 [COMPRESSOR-1-1A-1F.md](doc/COMPRESSOR-1-1A-1F.md). How it was made:

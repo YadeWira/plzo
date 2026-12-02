@@ -16,18 +16,14 @@
 #define WBITS    16
 #define WSIZE    (1u << WBITS)
 #define WMASK    (WSIZE - 1)
-#define H4BITS   16
 #define H3BITS   14
 
-unsigned plzo_999_DG[10] = {0,0,0,0,0,0,0,0,0,0};
-unsigned plzo_999_DMODE = 1, plzo_999_LOOKCUT = 1, plzo_999_REG = 0;
-unsigned plzo_999_T2[10] = {9999,9999,9999,9999,9999,8,8,8,32,9999};
 typedef struct {
     unsigned try_lazy, max_lazy, good_length, max_chain, better;
 } lvl_t;
 
 /* calibrated against the reference; see tests/cmp_999.c */
-lvl_t plzo_999_levels[10] = {
+static const lvl_t levels[10] = {
     {0, 0, 0, 0, 0},
     {0, 0, 4096, 4, 0}, {0, 0, 4096, 8, 0}, {0, 0, 4096, 16, 0}, {1, 4, 4096, 16, 0}, {1, 16, 8, 32, 0},
     {1, 16, 8, 128, 0}, {2, 32, 8, 256, 0}, {2, 128, 32, 2048, 1}, {2, 4096, 4096, 4096, 1},
@@ -35,13 +31,13 @@ lvl_t plzo_999_levels[10] = {
 
 typedef struct {
     const uint8_t *in; size_t n;
-    int32_t *head4, *head3, *head2;     /* most recent position, -1 none */
-    int32_t *prev4, *prev3;             /* ring of previous pos with same key */
+    int32_t *head3, *head2;             /* most recent position, -1 none */
+    int32_t *prev3;                     /* ring of previous pos with same bucket */
+    uint32_t *best;                     /* per position: length its own search found;
+                                           0xffffffff for a position never searched */
     size_t inserted;                    /* positions [0, inserted) are in tables */
 } mf_t;
 
-static inline uint32_t k4(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
-static inline uint32_t h4(uint32_t k) { return (k * 2654435761u) >> (32 - H4BITS); }
 /* 3-byte bucket index; observed: colliding keys share one chain and each entry
    visited costs one unit of the chain budget */
 static inline uint32_t h3(uint32_t k)
@@ -63,10 +59,6 @@ static void mf_insert_upto(mf_t *m, size_t upto)
             uint32_t h = h3(k);
             m->prev3[p & WMASK] = m->head3[h]; m->head3[h] = (int32_t)p;
         }
-        if (p + 4 <= m->n) {
-            uint32_t h = h4(k4(m->in + p));
-            m->prev4[p & WMASK] = m->head4[h]; m->head4[h] = (int32_t)p;
-        }
     }
 }
 
@@ -78,9 +70,12 @@ static inline size_t mlen(const uint8_t *a, const uint8_t *b, size_t lim)
 }
 
 #define BOFF_MAX 34
-/* longest match at p (smallest offset among longest); positions < p must be inserted.
-   bo[len] receives the smallest offset seen that reaches len (2..BOFF_MAX), 0 if none. */
-static PLZO_TLS unsigned cur_dg, in_look;
+/* Longest match at p (smallest offset among the longest); positions < p must
+   be inserted. bo[len] receives the smallest offset seen that reaches len
+   (2..BOFF_MAX), 0 if none.
+   Observed stop rule: when a candidate q gives a new longest match that is
+   longer than what q's own search found (m->best[q]), the search ends there
+   (a position that was never searched does not stop it). */
 static size_t mf_find(mf_t *m, size_t p, unsigned max_chain, size_t *off_out, size_t *bo)
 {
     const uint8_t *in = m->in, *cur = in + p;
@@ -91,19 +86,15 @@ static size_t mf_find(mf_t *m, size_t p, unsigned max_chain, size_t *off_out, si
     if (lim >= 3) {
         uint32_t key = cur[0] | (uint32_t)cur[1] << 8 | (uint32_t)cur[2] << 16;
         int32_t q = m->head3[h3(key)];
-        unsigned chain = max_chain, cut = 0, used = 0;
+        unsigned chain = max_chain;
         while (q >= 0 && p - (size_t)q <= MAX_OFF) {
             if (chain-- == 0) break;
-            used++;
             if ((in[q] | (uint32_t)in[q+1] << 8 | (uint32_t)in[q+2] << 16) == key) {
-                size_t l;
-                l = 3 + mlen(in + q + 3, cur + 3, lim - 3);
+                size_t l = 3 + mlen(in + q + 3, cur + 3, lim - 3);
                 for (size_t k = best + 1; k <= l && k <= BOFF_MAX; k++) if (!bo[k]) bo[k] = p - (size_t)q;
-                if (l > best) { best = l; boff = p - (size_t)q; if (l == lim) break; }
-                if (!cut && cur_dg && in_look && best >= cur_dg) {
-                    cut = 1;
-                    if (plzo_999_DMODE == 1) chain /= 4;
-                    else { unsigned tot = max_chain / 4; chain = tot > used ? tot - used : 0; }
+                if (l > best) {
+                    best = l; boff = p - (size_t)q;
+                    if (l == lim || l > m->best[q]) break;
                 }
             }
             q = m->prev3[q & WMASK];
@@ -123,11 +114,10 @@ static size_t mf_find(mf_t *m, size_t p, unsigned max_chain, size_t *off_out, si
 /* format parameters: LZO1X (default), LZO1Y (vy) or LZO1Z (vz) */
 static PLZO_TLS int vy, vz;
 static PLZO_TLS size_t last_off;   /* LZO1Z: offset of the previous match */
-unsigned REUSE_COST = 0, REUSE_MODE = 3, ALIM = 49151; void plzo_999_set_alim(unsigned a) { ALIM = a; } void plzo_999_set_rmode(unsigned m) { REUSE_MODE = m; }
- void plzo_999_set_reuse(unsigned c) { REUSE_COST = c; }
 #define M2_LEN (vy ? 14u : 8u)
 #define M2_OFF (vy ? 1024u : vz ? 1792u : 2048u)
 #define M1L_OFF (M2_OFF + 1024u)
+#define REUSE(L, off) (vz && (L) >= 3 && (L) <= 8 && (off) == last_off)   /* LZO1Z's 1-byte code */
 
 static int codable(size_t L, size_t off, size_t lits)
 {
@@ -145,12 +135,11 @@ static size_t clen(size_t L, size_t off, size_t lits)
     if (off <= 16384) return 2 + extlen(L - 2, 31);
     return 2 + extlen(L - 2, 7);
 }
-/* LZO1Z: the current match may be the previous offset again (a 1-byte code);
-   the reference counts that only for the current match, not for the one ahead */
+/* LZO1Z: the current match may be the previous offset again; the reference
+   counts it as free, and only for the current match, not for the one ahead */
 static size_t clen_cur(size_t L, size_t off, size_t lits)
 {
-    if (vz && L >= 3 && L <= 8 && off == last_off) return REUSE_COST;
-    return clen(L, off, lits);
+    return REUSE(L, off) ? 0 : clen(L, off, lits);
 }
 static size_t litpen(size_t a, size_t b)
 {
@@ -158,7 +147,6 @@ static size_t litpen(size_t a, size_t b)
     if (a <= 18) return b <= 18 ? 0 : 1;
     return 0;
 }
-
 /* ---- encoder ---- */
 static uint8_t *emit_lits(uint8_t *op, uint8_t *out, const uint8_t *ii, size_t t)
 {
@@ -177,7 +165,7 @@ static uint8_t *emit_lits(uint8_t *op, uint8_t *out, const uint8_t *ii, size_t t
 static uint8_t *emit_match_z(uint8_t *op, size_t L, size_t off, size_t lits)
 {
     size_t o = off;
-    if (L >= 3 && L <= 8 && off == last_off) {          /* the previous offset again */
+    if (REUSE(L, off)) {                                /* the previous offset again */
         *op++ = (uint8_t)(((L - 1) << 5) | 0x1c);
     } else if (L == 2) {
         o -= 1; *op++ = (uint8_t)(o >> 6); *op++ = (uint8_t)((o & 63) << 2);
@@ -228,6 +216,39 @@ static uint8_t *emit_match(uint8_t *op, size_t L, size_t off, size_t lits)
     return op;
 }
 
+/* Levels 8 and 9, on each search's result (L, off) with bo[] from mf_find:
+   - LZO1Z: a match on the previous offset (1-byte code) is kept as is;
+   - L >= 10 beyond 16384 (M4 with an extra length byte): L-1 at the nearest
+     offset reaching it if that is within 16384; then, if (L-1, that offset)
+     is not an M2, L-2 at the nearest offset reaching it if that one is an M2
+     offset and nearer;
+   - otherwise an M2-sized match beyond M2's offsets: L-1 if an M2 offset reaches it. */
+static void better(size_t *L, size_t *off, const size_t *bo)
+{
+    if (REUSE(*L, *off)) return;
+    if (*L >= 10 && *L <= BOFF_MAX && *off > 16384) {
+        size_t l9 = *L - 1, o9 = bo[l9] ? bo[l9] : *off;
+        if (o9 <= 16384) { *L = l9; *off = o9; }
+        if (l9 <= M2_LEN + 1 && (o9 > M2_OFF || l9 > M2_LEN) && bo[l9 - 1] && bo[l9 - 1] <= M2_OFF && bo[l9 - 1] < o9) {
+            *L = l9 - 1; *off = bo[l9 - 1];
+        }
+    } else if (*L >= 4 && *L <= M2_LEN + 1 && *off > M2_OFF && bo[*L - 1] && bo[*L - 1] <= M2_OFF) {
+        (*L)--; *off = bo[*L];
+    }
+}
+
+/* LZO1Z at levels 8-9: (L, off) -> (L-1, previous offset) when nearest, the
+   smallest offset reaching L-1, is the previous offset. Returns 1 when it did:
+   the reference then emits it even where a 3-byte match would not be codable. */
+static int zreuse(size_t *L, size_t *off, size_t q, size_t nearest, unsigned better_lv)
+{
+    if (!vz || !better_lv || !last_off || last_off > q || last_off > MAX_OFF) return 0;
+    if (*off != last_off && *L >= 4 && *L <= 9 && nearest == last_off) {
+        (*L)--; *off = last_off; return 1;
+    }
+    return 0;
+}
+
 /* src[0 .. base) is a preset dictionary: indexed, never written out */
 static int c999(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level, size_t base)
 {
@@ -235,91 +256,80 @@ static int c999(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int
     mf_t m;
     size_t p = base, lits = 0;
     uint8_t *op = dst;
-    size_t *mL, *mO, *mB;   /* mB: smallest offset reaching mL-1 (LZO1Z rule) */
+    int ret = PLZO_OK;
+    /* per searched position: mL/mO the match after the better-match rules,
+       mR the raw length, mF the smallest offset reaching mL-1 (LZO1Z rule) */
+    size_t *mL, *mO, *mR, *mF;
+    uint8_t *done;
+    int from_lazy = 0;
 
     if (level < 1 || level > 9) return PLZO_E_INVALID_ARGUMENT;
-    lv = plzo_999_levels[level];
-    cur_dg = plzo_999_DG[level];
+    lv = levels[level];
     m.in = src; m.n = slen; m.inserted = 0;
-    m.head4 = malloc(sizeof(int32_t) << H4BITS); m.head3 = malloc(sizeof(int32_t) << H3BITS);
-    m.head2 = malloc(sizeof(int32_t) << 16);
-    m.prev4 = malloc(sizeof(int32_t) * WSIZE); m.prev3 = malloc(sizeof(int32_t) * WSIZE);
-    mL = malloc(sizeof(size_t) * (slen + 1)); mO = malloc(sizeof(size_t) * (slen + 1)); mB = malloc(sizeof(size_t) * (slen + 1));
-    if (!m.head4 || !m.head3 || !m.head2 || !m.prev4 || !m.prev3 || !mL || !mO) return PLZO_E_OUT_OF_MEMORY;
-    memset(m.head4, 0xff, sizeof(int32_t) << H4BITS); memset(m.head3, 0xff, sizeof(int32_t) << H3BITS);
-    memset(m.head2, 0xff, sizeof(int32_t) << 16);
+    m.head3 = malloc(sizeof(int32_t) << H3BITS); m.head2 = malloc(sizeof(int32_t) << 16);
+    m.prev3 = malloc(sizeof(int32_t) * WSIZE); m.best = malloc(sizeof(uint32_t) * (slen + 1));
+    mL = malloc(sizeof(size_t) * (slen + 1)); mO = malloc(sizeof(size_t) * (slen + 1));
+    mR = malloc(sizeof(size_t) * (slen + 1)); mF = malloc(sizeof(size_t) * (slen + 1));
+    done = calloc(slen + 1, 1);
+    if (!m.head3 || !m.head2 || !m.prev3 || !m.best || !mL || !mO || !mR || !mF || !done) { ret = PLZO_E_OUT_OF_MEMORY; goto out; }
+    memset(m.head3, 0xff, sizeof(int32_t) << H3BITS); memset(m.head2, 0xff, sizeof(int32_t) << 16);
+    memset(m.best, 0xff, sizeof(uint32_t) * (slen + 1));
 
-    uint8_t *done = calloc(slen + 1, 1);
-    size_t last_len = 0;   /* match length found by the most recent search */
-    size_t prev_mlen = 0;  /* length of the match just emitted (0 after a literal) */
-    unsigned cur_chain = lv.max_chain;
-    int cut_next = 0;      /* next regular search uses a quarter chain */
+/* one search per position (the first one, by the current or the lookahead step),
+   then the "better match" rules of levels 8 and 9 */
 #define SEARCH(q, chain) do { if (!done[(q)]) {                                          \
         size_t bo[BOFF_MAX + 1], s_ = (q);                                                  \
         done[s_] = 1;                                                                       \
         mf_insert_upto(&m, s_);                                                             \
-        mL[s_] = mf_find(&m, s_, (chain), &mO[s_], bo);                                     \
-        mB[s_] = (mL[s_] >= 4 && mL[s_] <= BOFF_MAX) ? bo[mL[s_] - 1] : 0;                 \
-        last_len = mL[s_];                                                                  \
-        if (lv.better && mL[s_] >= 10 && mL[s_] <= BOFF_MAX && mO[s_] > 16384 && bo[mL[s_] - 1] && bo[mL[s_] - 1] <= 16384) { \
-            mL[s_]--; mO[s_] = bo[mL[s_]]; }                                                \
-        if (lv.better && mL[s_] >= 4 && mL[s_] <= M2_LEN + 1 && mO[s_] > M2_OFF && bo[mL[s_] - 1] && bo[mL[s_] - 1] <= M2_OFF) { \
-            mL[s_]--; mO[s_] = bo[mL[s_]]; }                                                \
+        mR[s_] = mL[s_] = mf_find(&m, s_, (chain), &mO[s_], bo);                            \
+        m.best[s_] = (uint32_t)mL[s_];                                                      \
+        if (lv.better) better(&mL[s_], &mO[s_], bo);                                        \
+        mF[s_] = (mL[s_] >= 4 && mL[s_] <= BOFF_MAX) ? bo[mL[s_] - 1] : 0;                 \
     } } while (0)
 
     while (p < slen) {
         size_t L, off, lazy = 0;
-        SEARCH(p, plzo_999_REG && cut_next ? lv.max_chain / 4 : lv.max_chain); (void)prev_mlen; (void)cur_chain;
-        cut_next = 0;
+        int fl = from_lazy, z;
+        from_lazy = 0;
+        SEARCH(p, lv.max_chain);
         L = mL[p]; off = mO[p];
-        if (vz && lv.better && (REUSE_MODE & 1) && last_off && last_off <= p && last_off <= MAX_OFF) {
-            /* LZO1Z at the "better match" levels: the previous offset (a 1-byte
-               code) when it reaches L-1 as the nearest such match, or more than L */
-            size_t lim = slen - p, l2 = 0;
-            if (lim > 9) lim = 9;
-            while (l2 < lim && src[p + l2] == src[p + l2 - last_off]) l2++;
-            if (l2 > L && l2 >= 3 && l2 <= 8 && last_off <= ALIM) { L = l2; off = last_off; }
-            else if (off != last_off && L >= 4 && L <= 9 && mB[p] == last_off) { L--; off = last_off; }
-        }
-        if (!codable(L, off, lits) || (L == 2 && op == dst) || (op == dst && lits == 0)) { if (plzo_999_REG == 2 && lv.try_lazy && L >= lv.good_length) cut_next = 1; p++; lits++; prev_mlen = 0; continue; }
-        for (size_t ahead = 1; ahead <= lv.try_lazy && L < lv.max_lazy &&
-             !((REUSE_MODE & 2) && vz && L >= 3 && L <= 8 && off == last_off); ahead++) {
-            size_t L1, off1; long gain;
-            if (p + ahead >= slen) break;
-            if (ahead >= 2 && clen_cur(L, off, lits) < 3) break;
-            in_look = 1;
-            SEARCH(p + ahead, (plzo_999_LOOKCUT == 1 ? L : last_len) >= lv.good_length ? lv.max_chain / 4 : lv.max_chain);
-            in_look = 0;
-            L1 = mL[p + ahead]; off1 = mO[p + ahead];
-            if (L1 < 2) continue;
-            gain = (long)ahead + (long)litpen(lits, lits + ahead)
-                 + 2 * ((long)clen(L1, off1, lits + ahead) - (long)clen_cur(L, off, lits));
-            if (gain < 0) gain = 0;
-            if ((long)L1 >= (long)L + gain) { lazy = ahead; break; }
+        /* LZO1Z, levels 8-9: the previous offset when it is the nearest offset
+           reaching L-1. The raw length counts, unless p was reached by a lazy
+           step (then the length after the better-match rules does). */
+        z = zreuse(&L, &off, p, fl || mR[p] == mL[p] ? mF[p] : 0, lv.better);
+        if ((!codable(L, off, lits) && !z) || (L == 2 && op == dst) || (op == dst && lits == 0)) { p++; lits++; continue; }
+        {
+            /* a reuse is kept, but the reference still searches the position ahead */
+            int keep = REUSE(L, off);
+            for (size_t ahead = 1; ahead <= lv.try_lazy && L < lv.max_lazy; ahead++) {
+                size_t L1, off1; long gain;
+                if (p + ahead >= slen) break;
+                if (ahead >= 2 && clen_cur(L, off, lits) < 3) break;
+                SEARCH(p + ahead, L >= lv.good_length ? lv.max_chain / 4 : lv.max_chain);
+                if (keep) break;
+                L1 = mL[p + ahead]; off1 = mO[p + ahead];
+                zreuse(&L1, &off1, p + ahead, mR[p + ahead] == mL[p + ahead] ? mF[p + ahead] : 0, lv.better);
+                if (L1 < 2) continue;
+                gain = (long)ahead + (long)litpen(lits, lits + ahead)
+                     + 2 * ((long)clen(L1, off1, lits + ahead) - (long)clen_cur(L, off, lits));
+                if (gain < 0) gain = 0;
+                if ((long)L1 >= (long)L + gain) { lazy = ahead; break; }
+            }
         }
         if (lazy >= 2 && codable(lazy, off, lits) && !(lazy == 2 && op == dst) && clen(lazy, off, lits) <= lazy) L = lazy;
-        else if (lazy) { p += lazy; lits += lazy; prev_mlen = 0; continue; }
+        else if (lazy) { p += lazy; lits += lazy; from_lazy = 1; continue; }
         if (lits) op = emit_lits(op, dst, src + p - lits, lits);
         op = emit_match(op, L, off, lits);
-        if (lv.try_lazy && L >= lv.max_lazy && L >= lv.good_length) cut_next = 1;
-        p += L; lits = 0; prev_mlen = L;
+        p += L; lits = 0;
     }
+#undef SEARCH
     if (lits) op = emit_lits(op, dst, src + p - lits, lits);
     *op++ = 0x11; *op++ = 0; *op++ = 0;
     *dlen = (size_t)(op - dst);
-    free(m.head4); free(m.head3); free(m.head2); free(m.prev4); free(m.prev3); free(mL); free(mO); free(mB); free(done);
-    return PLZO_OK;
-}
-
-/* test hook: override level parameters */
-void plzo_999_set_dg(int level, unsigned g, unsigned mode, unsigned lc) { plzo_999_DG[level] = g; plzo_999_DMODE = mode; plzo_999_LOOKCUT = lc; }
-void plzo_999_set_T2(int level, unsigned t) { plzo_999_T2[level] = t; }
-void plzo_999_set_mode(unsigned lc, unsigned reg) { plzo_999_LOOKCUT = lc; plzo_999_REG = reg; }
-void plzo_999_set_better(int level, unsigned b) { plzo_999_levels[level].better = b; }
-void plzo_999_set_level(int level, unsigned try_lazy, unsigned max_lazy, unsigned good, unsigned chain)
-{
-    plzo_999_levels[level].try_lazy = try_lazy; plzo_999_levels[level].max_lazy = max_lazy;
-    plzo_999_levels[level].good_length = good; plzo_999_levels[level].max_chain = chain;
+out:
+    free(m.head3); free(m.head2); free(m.prev3); free(m.best);
+    free(mL); free(mO); free(mR); free(mF); free(done);
+    return ret;
 }
 
 int plzo_1x_999_compress_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int level)

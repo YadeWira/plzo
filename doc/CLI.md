@@ -120,7 +120,7 @@ compressor of the library (`lzo1x_1` ... `lzo2a_999`), the table of plzo 0.1.
 
 Every method of the library compressed and decoded back on generated data
 (the generator, sizes and order of `tests/selftest.c`), with a digest of
-every compressed byte: `selftest: 1599 runs, 0 failures, digest FCDF3D01` on
+every compressed byte: `selftest: 1599 runs, 0 failures, digest A6EE854D` on
 every platform (CI checks it); then the container: `a`'s writer, its check
 and `x`'s reader at five levels, with `--crc32` and with a filter.
 
