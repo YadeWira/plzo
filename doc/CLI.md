@@ -50,7 +50,7 @@ and `plzo a` never deletes its input.
 
 | exit status | when |
 |---|---|
-| 0 | every file went through (`t`: every `.lzo` verified; `selftest`: every check passed). Warnings (several members, trailing bytes) do not change it |
+| 0 | every file went through (`t`: every `.lzo` verified; `selftest`: every check passed; `info`: every file read and described, one that plzo does not take or a damaged `.lzo` included: that is its answer). Warnings (several members, trailing bytes) do not change it |
 | 1 | a file failed: not what the command takes, damaged, could not be read or written; the command's own output could not be written (`plzo: could not write the output: ...`); `selftest`: a check failed |
 | 2 | usage error: an unknown command or option, a value out of range, an option for another command, `--cpu` with a path this build lacks |
 | 3 | a bug in plzo (an exception that is not about the file or the system, or `a`'s check that fails). The run ends with `This is a bug in plzo. Please run: plzo report FILE and open an issue at https://github.com/YadeWira/plzo/issues` |
@@ -84,7 +84,8 @@ does not (exit 1). Takes `-th`, `-q`, `--max-output`, `--stats` and `--json`.
 
 ### `plzo info FILE...`
 
-Any file. For a `.lzo` (`pas/plzotool.pas`, from the headers alone): the
+Any file. A file plzo does not take, or a damaged `.lzo`, is an answer, not a
+failure (exit 0); only a file that cannot be read gives exit 1. For a `.lzo` (`pas/plzotool.pas`, from the headers alone): the
 header (version, library version, version needed, method and level and the
 lzop option that writes them, the flags by name and the system byte, the
 checksums, the filter, the mode, the time, the stored name), the members,
