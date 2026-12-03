@@ -67,9 +67,8 @@ int lzo1x_999_compress_dict(SRC, lzo_voidp w, const lzo_bytep dict, lzo_uint dic
 { return lzo1x_999_compress_level(src, src_len, dst, dst_len, w, dict, dict_len, NULL, 8); }
 int lzo1x_999_compress(SRC, lzo_voidp w)
 { return lzo1x_999_compress_level(src, src_len, dst, dst_len, w, NULL, 0, NULL, 8); }
-#ifdef PLZO_ASM_X64
-int plzo_1x_decode_x64(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen);
-#  define DEC1X(s, n, d, l) plzo_1x_decode_x64(s, n, d, l)
+#ifdef PLZO_1X_ASM
+#  define DEC1X(s, n, d, l) PLZO_1X_ASM(s, n, d, l)
 #else
 #  define DEC1X(s, n, d, l) plzo_1x_decode(s, n, d, l, NULL, 0, 1)
 #endif

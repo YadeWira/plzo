@@ -24,6 +24,22 @@ const
 type
   TLzo1xVariant = (lvX, lvY, lvZ);
 
+{ The hand-written LZO1X decoder (asm/plzo_1x_d_x64.S, asm/plzo_1x_d_a64.S),
+  linked when the build defines PLZO_ASM (make cli does, on x86-64 and
+  AArch64, from the object the C library builds): the same return code,
+  output length and bytes as the Pascal code, faster. }
+{$if defined(PLZO_ASM) and defined(CPUX86_64)}
+  {$define PLZO_ASM_X64}
+{$elseif defined(PLZO_ASM) and defined(CPUAARCH64)}
+  {$define PLZO_ASM_A64}
+{$endif}
+const
+  { which one this build has: 'x86-64', 'aarch64', or '' (none) }
+  LZO1X_ASM = {$if defined(PLZO_ASM_X64)}'x86-64'{$elseif defined(PLZO_ASM_A64)}'aarch64'{$else}''{$endif};
+var
+  { LZO1X without a dictionary goes to it (only when the build has it) }
+  Lzo1xUseAsm: Boolean = LZO1X_ASM <> '';
+
 { src/slen: compressed stream; dst: output buffer, dlen: in = capacity,
   out = bytes written. dict/dictlen: optional preset dictionary. }
 function Lzo1xDecode(v: TLzo1xVariant; src: PByte; slen: SizeUInt; dst: PByte;
@@ -42,6 +58,16 @@ function PlzoGetMem(n: SizeUInt): Pointer;
 procedure PlzoFreeMem(p: Pointer);
 
 implementation
+
+{$if defined(PLZO_ASM_X64)}
+{$L plzo_1x_d_x64.o}
+function Lzo1xDecodeAsm(src: PByte; slen: SizeUInt; dst: PByte; dlen: PSizeUInt): LongInt; cdecl;
+  external name 'plzo_1x_decode_x64';
+{$elseif defined(PLZO_ASM_A64)}
+{$L plzo_1x_d_a64.o}
+function Lzo1xDecodeAsm(src: PByte; slen: SizeUInt; dst: PByte; dlen: PSizeUInt): LongInt; cdecl;
+  external name 'plzo_1x_decode_a64';
+{$endif}
 
 function PlzoGetMem(n: SizeUInt): Pointer;
 begin
@@ -95,6 +121,10 @@ var
   end;
 
 begin
+  {$if defined(PLZO_ASM_X64) or defined(PLZO_ASM_A64)}
+  if Lzo1xUseAsm and (v = lvX) and ((dict = nil) or (dictlen = 0)) then
+    exit(Lzo1xDecodeAsm(src, slen, dst, @dlen));
+  {$endif}
   Result := PLZO_OK;
   ip := src; ie := src + slen; op := dst; oe := dst + dlen;
   state := 0; last := 0;

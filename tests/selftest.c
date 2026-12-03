@@ -7,9 +7,6 @@
 #include <string.h>
 #include <stdint.h>
 #include "plzo_int.h"
-#ifdef PLZO_ASM_X64
-int plzo_1x_decode_x64(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen);
-#endif
 
 static uint32_t rs;
 static uint32_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5; return rs; }
@@ -81,12 +78,12 @@ int main(void)
                 if (r != 0 || rd != 0 || ol != n || memcmp(in, o, n)) {
                     fails++; printf("FAIL %s kind=%d n=%zu rc=%d drc=%d\n", name, kind, n, r, rd);
                 }
-#ifdef PLZO_ASM_X64
+#ifdef PLZO_1X_ASM
                 if (dec == d1x) {   /* the assembly decoder must agree with C, also on truncated input */
                     size_t l2 = n, l3 = n, cut = cl ? cl - 1 - (cl > 7 ? cl % 7 : 0) : 0;
-                    int ra = plzo_1x_decode_x64(c, cl, o, &l2);
+                    int ra = PLZO_1X_ASM(c, cl, o, &l2);
                     if (ra != 0 || l2 != n || memcmp(in, o, n)) { fails++; printf("ASM FAIL %s n=%zu\n", name, n); }
-                    ra = plzo_1x_decode_x64(c, cut, o, &l2); l3 = n;
+                    ra = PLZO_1X_ASM(c, cut, o, &l2); l3 = n;
                     if (ra != plzo_1x_decode(c, cut, o + 0, &l3, NULL, 0, 1) || l2 != l3) { fails++; printf("ASM TRUNC FAIL %s n=%zu\n", name, n); }
                 }
 #endif

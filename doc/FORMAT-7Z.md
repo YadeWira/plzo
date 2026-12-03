@@ -102,7 +102,7 @@ function is exported).
 
 - `make test-7z`: the plugin driven as 7-Zip drives it (`tests/test_7z.c`,
   in-memory streams), under AddressSanitizer and UBSan with the C decoder
-  and as built (x86-64: the assembly decoder): round trips at levels 1, 5,
+  and as built (x86-64, AArch64: the assembly decoder): round trips at levels 1, 5,
   9 and with 4 KiB blocks, then damaged streams (flipped bits, overwritten
   bytes, damaged block headers, cut streams, damaged properties), which
   must give `S_OK`, `S_FALSE` or `E_NOTIMPL`.

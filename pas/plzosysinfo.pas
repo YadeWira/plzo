@@ -1,7 +1,7 @@
 { What the command says about itself and the machine (--version, report,
-  bench): from PJA (pas/pjasysinfo.pas), MIT, without the SIMD paths: the
-  Pascal build of plzo has one way only, the plain code (cpu_path: plain;
-  an x86-64 assembly LZO1X decoder exists in the C library, not here). }
+  bench): from PJA (pas/pjasysinfo.pas), MIT. The paths are those of the
+  LZO1X decoder: plain (the Pascal code) and, in an x86-64 or AArch64 build
+  made with the assembly object (make cli), asm. }
 unit plzosysinfo;
 
 {$I plzocli.inc}
@@ -10,19 +10,20 @@ unit plzosysinfo;
 
 interface
 
-uses SysUtils, plzoinfo;
+uses SysUtils, plzoinfo, plzo1x;
 
 const
   PLZO_VERSION = '0.2.0';
   ISSUES_URL = 'https://github.com/YadeWira/plzo/issues';
-  { the only path of this build }
-  CPU_PATH = 'plain';
 
 var
   { set by the program, which is compiled every time }
   BuildCommit: string = '';
   BuildDate: string = '';
 
+{ the LZO1X decoder's path in use (plain or asm), and every one of this build }
+function CpuPath: string;
+function CpuPathsSupported: string;
 function TargetName: string;
 function FpcVersion: string;
 function CpuName: string;
@@ -151,6 +152,16 @@ begin
   if Result = '' then Result := 'none used';
 end;
 
+function CpuPath: string;
+begin
+  if Lzo1xUseAsm then Result := 'asm' else Result := 'plain';
+end;
+
+function CpuPathsSupported: string;
+begin
+  if LZO1X_ASM = '' then Result := 'plain' else Result := 'plain asm';
+end;
+
 function TargetName: string;
 begin
   Result := LowerCase({$I %FPCTARGETCPU%} + '-' + {$I %FPCTARGETOS%});
@@ -213,8 +224,10 @@ begin
   n.Str('system', SystemName);
   n.Str('cpu', CpuName);
   n.Str('cpu_features', CpuFeatures);
-  n.Str('cpu_path', CPU_PATH);
-  n.Str('cpu_paths_supported', CPU_PATH);
+  n.Str('cpu_path', CpuPath);
+  n.Str('cpu_paths_supported', CpuPathsSupported);
+  if LZO1X_ASM = '' then n.Str('asm_decoder', 'none')
+  else n.Str('asm_decoder', 'LZO1X, ' + LZO1X_ASM);
   n.Num('processors', CpuCount);
   n.Num('default_threads', DefaultThreads);
 end;

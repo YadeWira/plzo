@@ -270,6 +270,25 @@ u "--cpu plain, with a space" "$PLZO" t --cpu plain "$W/lzo/one.lzo"
 check "  and nothing was written by any of them" bash -c "! ls -d '$W'/u* '$W/in/one.lzo' 2>/dev/null | grep -q ."
 check "--cpu=plain, before or after the command: taken" bash -c "'$PLZO' --cpu=plain t -q '$W/lzo/one.lzo' && '$PLZO' t -q --cpu=plain '$W/lzo/one.lzo'"
 check "--cpu=avx2 names the path this build has" bash -c "'$PLZO' t --cpu=avx2 '$W/lzo/one.lzo' 2>&1 | grep -q 'it has: plain'"
+# the LZO1X decoder's paths: plain, and asm in an x86-64 or AArch64 build with the assembly object
+if "$PLZO" --version | grep -q '^cpu_paths_supported: plain asm$'; then
+  check "--cpu=asm: taken, and the default (cpu_path: asm)" bash -c "
+    '$PLZO' t -q --cpu=asm '$W/lzo/one.lzo' && '$PLZO' --version | grep -q '^cpu_path: asm\$' &&
+    '$PLZO' --cpu=plain --version | grep -q '^cpu_path: plain\$'"
+  check "PLZO_NOASM=1: plain, unless --cpu=asm" bash -c "
+    PLZO_NOASM=1 '$PLZO' --version | grep -q '^cpu_path: plain\$' && PLZO_NOASM=1 '$PLZO' --cpu=asm --version | grep -q '^cpu_path: asm\$'"
+  check "x on each path: the same files, the same report of a damaged one" bash -c "
+    mkdir -p '$W/s/pp' '$W/s/pa' && for f in '$W'/lzo/*.lzo; do b=\$(basename \"\$f\");
+      '$PLZO' x -q -f --cpu=plain \"\$f\" -o '$W/s/pp/'\"\$b\" && '$PLZO' x -q -f --cpu=asm \"\$f\" -o '$W/s/pa/'\"\$b\" || exit 1; done &&
+    diff -r '$W/s/pp' '$W/s/pa' >/dev/null &&
+    [ \"\$('$PLZO' t --cpu=plain '$W/d/bad.txt.lzo' 2>&1)\" = \"\$('$PLZO' t --cpu=asm '$W/d/bad.txt.lzo' 2>&1)\" ]"
+  check "selftest: both paths; --cpu=PATH that one alone" bash -c "
+    '$PLZO' selftest | grep -q '^cpu_paths: plain asm (each one checked)' &&
+    '$PLZO' selftest --cpu=plain | grep -q '^cpu_path: plain\$' && '$PLZO' selftest --cpu=asm -q | grep -q ' 0 failures, digest ' &&
+    [ \"\$('$PLZO' selftest --cpu=asm -q | tail -1)\" = \"\$('$PLZO' selftest --cpu=plain -q | tail -1)\" ]"
+else
+  u "--cpu=asm (no assembly decoder in this build)" "$PLZO" t --cpu=asm "$W/lzo/one.lzo"
+fi
 check "-- : a file that starts with a dash" bash -c "cp '$W/in/one' '$W/s/-dash' && cd '$W/s' && '$PLZO' a -q -- -dash && [ -e '$W/s/-dash.lzo' ]"
 
 echo "--- t, list, info, report, bench, selftest, --version"
@@ -284,7 +303,7 @@ check "info of another file: a's dry run, the size a writes" bash -c "
 check "info of a damaged .lzo: the problem, rc 0 (it was read)" bash -c "
   '$PLZO' info '$W/d/cut.txt.lzo' | grep -q 'unexpected end of file' && '$PLZO' info '$W/d/cut.txt.lzo' >/dev/null"
 check "report: the system, the file's facts, a link to a new issue" bash -c "
-  '$PLZO' report '$W/lzo/text.txt.lzo' > '$W/s/r.txt' && grep -q '^cpu_path: plain' '$W/s/r.txt' && grep -q 'crc32: ' '$W/s/r.txt' &&
+  '$PLZO' report '$W/lzo/text.txt.lzo' > '$W/s/r.txt' && grep -E -q '^cpu_path: (plain|asm)$' '$W/s/r.txt' && grep -q 'crc32: ' '$W/s/r.txt' &&
   grep -q 'https://github.com/YadeWira/plzo/issues/new?' '$W/s/r.txt'"
 check "  no folder names, no stored name, no contents" bash -c "
   ! grep -q '$W' '$W/s/r.txt' && grep -q 'name: (8 B; contents not shown)' '$W/s/r.txt' && ! grep -q 'line 1 of' '$W/s/r.txt' &&
@@ -299,7 +318,7 @@ check "bench: a, a --no-verify, write and x for each file" bash -c "
 check "bench --methods: every method of the library" bash -c "'$PLZO' bench --methods -r 1 '$W/in/text.txt' | grep -q 'lzo2a_999'"
 check "selftest: 0 failures, digest 555F67FB" bash -c "'$PLZO' selftest -q | grep -q '0 failures, digest 555F67FB'"
 check "--version: the build, the target and the path" bash -c "
-  '$PLZO' --version > '$W/s/v.txt' && grep -q '^plzo ' '$W/s/v.txt' && grep -q '^target: ' '$W/s/v.txt' && grep -q '^cpu_path: plain' '$W/s/v.txt' &&
+  '$PLZO' --version > '$W/s/v.txt' && grep -q '^plzo ' '$W/s/v.txt' && grep -q '^target: ' '$W/s/v.txt' && grep -E -q '^cpu_path: (plain|asm)$' '$W/s/v.txt' &&
   grep -q '^default_threads: ' '$W/s/v.txt'"
 
 echo "--- --stats, --json, and the end of a run that meets a bug"
