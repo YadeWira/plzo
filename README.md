@@ -57,13 +57,16 @@ files (up to 200 KB each) from all 11 categories of a 93 GB collection.
 | `.lzo` files (lzop) | every file lzop writes is read; `plzo a` writes lzop's file byte for byte for `-1` to `-9` |
 | the LZO 2.10 C API and a `liblzo2.so.2` drop-in | every function, same names, types and values |
 
+Each part, since when, and how it is checked: [What plzo handles][wHandles].
+
 ## Install
 
 Not released yet: build it (below). It runs on Linux (x86-64, x86, arm64),
 macOS (Apple silicon) and Windows (x64, x86), tested by CI on each, and on
 Windows 10 and XP in VMs; every build writes the same bytes (the selftest's
-digest, `A6EE854D`, is checked on each). The command:
-[doc/CLI.md](doc/CLI.md).
+digest, `A6EE854D`, is checked on each): [installing][wInstall],
+[platforms][wPlat]. The command: [doc/CLI.md](doc/CLI.md), and
+[using plzo][wUsing] on the wiki.
 
 ## Against other compressors
 
@@ -78,6 +81,7 @@ LZO1X-1 on 30 MB of text and executables, one thread, x86-64:
 
 Decoding is 1.4 times liblzo's speed with the assembly decoder; compression
 is 16 % slower. Both give the same output (ratio 0.648 on this set).
+Machine, dates and method: [benchmarks][wComp].
 
 ## Safe by design
 
@@ -90,7 +94,7 @@ is 16 % slower. Both give the same output (ratio 0.648 on this set).
 | an output that is its own input | refused, also through a link |
 
 It does not repair a damaged file nor authenticate one: lzop's checksums
-catch accidents, not tampering.
+catch accidents, not tampering ([safety and robustness][wSafe]).
 
 ## Against archivers
 
@@ -108,7 +112,7 @@ lzop files made with `-7` to `-9` (LZO1X-999) are taken too: the block's
 ZPAQL decoder has LZO1X-999 and `lzo1x_optimize`, so any zpaq rebuilds them
 (zpaq 7.15 included). 9 files of `lzop -1`, `-7` and `-9` (2 MB) with
 `-sat:plzo:lzop0 -m5`: 1,385,583 B against 1,478,027 B for `-m5` alone
-(6.3 % smaller).
+(6.3 % smaller). Versions and commands: [benchmarks][wComp].
 
 ## In 7-Zip and zpaq-std
 
@@ -122,16 +126,24 @@ ZPAQL decoder has LZO1X-999 and `lzo1x_optimize`, so any zpaq rebuilds them
 `plzo.so`/`.dll`; in zpaq-std's `codecs` folder,
 `-mae:plzo:lzo1x:5` (LZO1X as a `-ma` codec) and `-sat:plzo:lzop0`
 (recompression of lzop files). Every block carries its ZPAQL decoder, so any
-zpaq extracts it ([plugins/zpaqstd](plugins/zpaqstd/README.md)). Both
-checked on Linux and on Windows 10, x64 and x86.
+zpaq extracts it ([the zpaq-std plugin][wPlugin],
+[plugins/zpaqstd](plugins/zpaqstd/README.md)). Both checked on Linux and on
+Windows 10, x64 and x86 ([the library and 7-Zip][wLib]).
 
 ## Reporting a bug
 
 `plzo report FILE -o report.txt` writes the build, the system and what plzo
 does with the file (no content, only sizes; a stored name only by its
-length) and a link that opens an issue with it ([doc/CLI.md](doc/CLI.md)).
+length) and a link that opens an issue with it ([details][wBugs],
+[doc/CLI.md](doc/CLI.md#checking-and-reporting)).
 
 ## More
+
+The [wiki][wiki] has the rest: [benchmarks][wComp], the [zpaq-std
+plugin][wPlugin], [the library and 7-Zip][wLib], [building and
+testing][wBuild], [how it works][wHow] (how a compressor was matched without
+its source), the [source layout][wLayout], [FreePascal pitfalls][wFpc], the
+[release history][wRel] and the [FAQ][wFaq].
 
 Formats: [FORMAT-1-1A-2A.md](doc/FORMAT-1-1A-2A.md),
 [FORMAT-1B-1C-1F.md](doc/FORMAT-1B-1C-1F.md),
@@ -153,6 +165,8 @@ plugins/zpaqstd/build.sh      # build/zpaqstd/plzo.so
 python3 tests/test_compat.py  # against the system liblzo2, loaded at run time only
 ```
 
+Every target and test suite: [building][wBuild].
+
 From C, `#include <lzo/lzo1x.h>` (`include/`) and link `libplzo`; a program
 built against LZO builds unchanged. From FreePascal, `uses plzo;`
 (`pas/plzo.pas`), nothing to link.
@@ -164,3 +178,19 @@ compatible with; plzo is not affiliated with the LZO project or its author.
 
 [ciBadge]: https://github.com/YadeWira/plzo/actions/workflows/ci.yml/badge.svg
 [ciLink]: https://github.com/YadeWira/plzo/actions/workflows/ci.yml
+[wiki]: https://github.com/YadeWira/plzo/wiki
+[wHandles]: https://github.com/YadeWira/plzo/wiki/What-plzo-handles
+[wInstall]: https://github.com/YadeWira/plzo/wiki/Installing
+[wPlat]: https://github.com/YadeWira/plzo/wiki/Platforms
+[wUsing]: https://github.com/YadeWira/plzo/wiki/Using-plzo
+[wComp]: https://github.com/YadeWira/plzo/wiki/Benchmarks
+[wSafe]: https://github.com/YadeWira/plzo/wiki/Safety-and-robustness
+[wPlugin]: https://github.com/YadeWira/plzo/wiki/The-zpaq-std-plugin
+[wLib]: https://github.com/YadeWira/plzo/wiki/Library-and-7-Zip
+[wBugs]: https://github.com/YadeWira/plzo/wiki/Reporting-bugs
+[wBuild]: https://github.com/YadeWira/plzo/wiki/Building
+[wHow]: https://github.com/YadeWira/plzo/wiki/How-it-works
+[wLayout]: https://github.com/YadeWira/plzo/wiki/Source-layout
+[wFpc]: https://github.com/YadeWira/plzo/wiki/FreePascal-pitfalls
+[wRel]: https://github.com/YadeWira/plzo/wiki/Releases
+[wFaq]: https://github.com/YadeWira/plzo/wiki/FAQ
