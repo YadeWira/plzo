@@ -157,9 +157,8 @@ static int lzo_compress(const uint8_t *src, size_t n, uint8_t *dst, size_t *dlen
 }
 
 static int lzo_decompress(const uint8_t *src, size_t n, uint8_t *dst, size_t *dlen) {
-#ifdef PLZO_ASM_X64
-  int plzo_1x_decode_x64(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen);
-  return plzo_1x_decode_x64(src, n, dst, dlen);
+#ifdef PLZO_1X_ASM
+  return PLZO_1X_ASM(src, n, dst, dlen);
 #else
   return plzo_1x_decode(src, n, dst, dlen, NULL, 0, 1);
 #endif

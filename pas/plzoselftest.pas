@@ -3,8 +3,10 @@
   as tests/selftest.c), and a digest of every compressed byte: a build
   that prints another digest than A6EE854D writes other bytes (CI checks
   it on every platform). Then the lzop container: the same data through
-  a's writer, its check and x's reader. The Pascal build has one path
-  only (plain).
+  a's writer, its check and x's reader. Every decode is done on each
+  path of the LZO1X decoder (plain, and asm when the build has it), or on
+  the one --cpu chose; on asm, a truncated stream must also give what the
+  plain decoder gives.
   SPDX-License-Identifier: MIT }
 unit plzoselftest;
 
@@ -14,12 +16,13 @@ unit plzoselftest;
 
 interface
 
-{ 0 when every check passed, 1 otherwise }
-function RunSelftest(quiet: Boolean): Integer;
+{ 0 when every check passed, 1 otherwise. allPaths: decode on every path of
+  this build (else only on the one in use, plzo1x.Lzo1xUseAsm) }
+function RunSelftest(quiet: Boolean; allPaths: Boolean = True): Integer;
 
 implementation
 
-uses SysUtils, Classes, plzo, plzotool;
+uses SysUtils, Classes, plzo, plzotool, plzo1x, plzosysinfo;
 
 var rs: LongWord;
 function Rnd: LongWord;
@@ -79,19 +82,29 @@ begin
   Result := fails;
 end;
 
-function RunSelftest(quiet: Boolean): Integer;
+function RunSelftest(quiet: Boolean; allPaths: Boolean): Integer;
 const
   SIZES: array[0..8] of SizeUInt = (0, 1, 5, 31, 32, 100, 4096, 70000, 200000);
   B1: array[0..3] of TPlzoMethod = (pm1X_1, pm1X_1_11, pm1X_1_12, pm1X_1_15);
   LB: array[0..10] of Integer = (1, 2, 3, 4, 5, 6, 7, 8, 9, 99, 999);
   LC: array[0..9] of Integer = (1, 2, 3, 4, 5, 6, 7, 8, 9, 99);
 var
-  inb, cb, ob: array of Byte; id, kind, si, rc, rd, runs, fails, lv, cf: Integer;
-  n, cl, ol: SizeUInt; m: TPlzoMethod; dg, digest: LongWord;
+  inb, cb, ob: array of Byte; id, kind, si, rc, rd, runs, fails, lv, cf, pi, np, ra, rp: Integer;
+  n, cl, ol, cut, la, lp: SizeUInt; m: TPlzoMethod; dg, digest: LongWord;
+  paths: array[0..1] of Boolean; chosen: Boolean;
 begin
   SetLength(inb, 200000); SetLength(cb, PlzoCompressBound(200000)); SetLength(ob, 200064);
-  digest := 1; runs := 0; fails := 0;
-  if not quiet then Writeln('cpu_path: plain (the only one of this build)');
+  digest := 1; runs := 0; fails := 0; cf := 0;
+  chosen := Lzo1xUseAsm;
+  if allPaths then begin
+    np := 1; paths[0] := False;
+    if LZO1X_ASM <> '' then begin paths[1] := True; np := 2; end;
+  end else begin
+    np := 1; paths[0] := chosen;
+  end;
+  if not quiet then
+    if allPaths then Writeln('cpu_paths: ', CpuPathsSupported, ' (each one checked)')
+    else Writeln('cpu_path: ', CpuPath);
   for id := 0 to 43 do
   begin
     lv := 0;
@@ -116,19 +129,42 @@ begin
         rs := LongWord(2463534242 + kind * 977 + si * 31);
         Gen(@inb[0], n, kind);
         rc := PlzoCompress(m, @inb[0], n, @cb[0], cl, lv);
-        rd := PlzoDecode(PlzoMethodVariant(m), @cb[0], cl, @ob[0], ol);
-        Inc(runs);
-        if (rc <> 0) or (rd <> 0) or (ol <> n) or ((n > 0) and not CompareMem(@inb[0], @ob[0], n)) then
+        for pi := 0 to np - 1 do
         begin
-          Inc(fails); WriteLn('FAIL ', PlzoMethodName(m, lv), ' kind=', kind, ' n=', n, ' rc=', rc, ' drc=', rd);
+          Lzo1xUseAsm := paths[pi]; ol := n;
+          rd := PlzoDecode(PlzoMethodVariant(m), @cb[0], cl, @ob[0], ol);
+          Inc(runs);
+          if (rc <> 0) or (rd <> 0) or (ol <> n) or ((n > 0) and not CompareMem(@inb[0], @ob[0], n)) then
+          begin
+            Inc(fails); WriteLn('FAIL ', PlzoMethodName(m, lv), ' (', CpuPath, ') kind=', kind, ' n=', n, ' rc=', rc, ' drc=', rd);
+          end;
+          if Lzo1xUseAsm and (PlzoMethodVariant(m) = pv1X) and (cl > 0) then
+          begin
+            { truncated: the assembly decoder and the Pascal one agree }
+            cut := cl - 1; if cl > 7 then cut := cut - cl mod 7;
+            la := n; ra := PlzoDecode(pv1X, @cb[0], cut, @ob[0], la);
+            Lzo1xUseAsm := False;
+            lp := n; rp := PlzoDecode(pv1X, @cb[0], cut, @ob[0], lp);
+            Lzo1xUseAsm := True;
+            if (ra <> rp) or (la <> lp) then
+            begin
+              Inc(fails); WriteLn('FAIL asm truncated ', PlzoMethodName(m, lv), ' kind=', kind, ' n=', n,
+                ': asm ', ra, '/', la, ', plain ', rp, '/', lp);
+            end;
+          end;
         end;
         dg := PlzoCrc32(dg, @cb[0], cl);
       end;
     if not quiet then WriteLn(Format('%-14s %.8x', [PlzoMethodName(m, lv), dg]));
     digest := PlzoCrc32(digest, @dg, 4);
   end;
-  cf := ContainerChecks(quiet);
-  WriteLn(Format('selftest: %d runs, %d failures, digest %.8x', [runs + 15, fails + cf, digest]));
+  for pi := 0 to np - 1 do
+  begin
+    Lzo1xUseAsm := paths[pi];
+    cf := cf + ContainerChecks(quiet);
+  end;
+  Lzo1xUseAsm := chosen;
+  WriteLn(Format('selftest: %d runs, %d failures, digest %.8x', [runs + 15 * np, fails + cf, digest]));
   if fails + cf > 0 then Result := 1 else Result := 0;
 end;
 

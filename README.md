@@ -1,8 +1,8 @@
 # plzo
 
 **plzo** (Pascal LZO): an MIT-licensed reimplementation of **LZO**, in
-FreePascal and C, with some x86-64 assembly; no libraries. It reads and
-writes all nine LZO formats, and its compressors write **the same bytes as
+FreePascal and C, with some x86-64 and AArch64 assembly; no libraries. It
+reads and writes all nine LZO formats, and its compressors write **the same bytes as
 LZO 2.10**: programs that keep LZO streams and rebuild them by recompressing
 (precompressors such as [ytool](https://github.com/YadeWira/ytool),
 zpaq-std's `-sa`) can drop the GPL library. A cousin of the pack-algorithm
@@ -50,7 +50,7 @@ files (up to 200 KB each) from all 11 categories of a 93 GB collection.
 
 | part | against LZO 2.10 |
 |---|---|
-| decoders, all 9 formats (C, Pascal; LZO1X also in assembly) | same return code, same bytes, also on damaged and truncated streams (10^5 to 10^6 fuzz cases each) |
+| decoders, all 9 formats (C, Pascal; LZO1X also in x86-64 and AArch64 assembly) | same return code, same bytes, also on damaged and truncated streams (10^5 to 10^6 fuzz cases each) |
 | `lzo1x_1`, `_1_11`, `_1_12`, `_1_15`, `lzo1y_1`, `lzo1`, `lzo1a`, `lzo1f_1`, `lzo1f_999`, `lzo1c_999`, `lzo2a_999`, `lzo1b_999`, `lzo1b`/`lzo1c` levels 1-5 and 7, `lzo1x_optimize`, `lzo1y_optimize` | byte-identical on the whole corpus and on fuzz inputs |
 | `lzo1x_999`, `lzo1y_999`, `lzo1z_999`, levels 1-9 (`lzo1x_999_compress` is 8), also with a preset dictionary | byte-identical (438/438 files, and 1500 more at 256 KB; [doc/COMPRESSOR-1X-999.md](doc/COMPRESSOR-1X-999.md)) |
 | `lzo1b`/`lzo1c` levels 6, 8, 9, 99; `lzo1_99`, `lzo1a_99` | valid streams, mostly different bytes |
@@ -80,7 +80,10 @@ LZO1X-1 on 30 MB of text and executables, one thread, x86-64:
 | plzo, x86-64 assembly | | 913 MB/s |
 
 Decoding is 1.4 times liblzo's speed with the assembly decoder; compression
-is 16 % slower. Both give the same output (ratio 0.648 on this set).
+is 16 % slower. Both give the same output (ratio 0.648 on this set). The
+command decodes LZO1X with the assembly decoder too, on x86-64 and AArch64
+(`--cpu=asm`, the default there): `plzo x` goes from 575 to 863 MB/s on
+x86-64 against its Pascal code ([doc/CLI.md](doc/CLI.md#--cpupath)).
 Machine, dates and method: [benchmarks][wComp].
 
 ## Safe by design

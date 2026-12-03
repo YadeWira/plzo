@@ -36,7 +36,7 @@ plzo --version, plzo -V      the build, the compiler, the system
 | `-q`, `--quiet` | only errors (`--stats` lines still come out, under each file's name) |
 | `--stats` | `a`, `x`, `t`: after each file where its time went, its threads and its blocks; then a line for the run |
 | `--json` | `a`, `x`, `t`, `info`, `list`: one JSON object a line for each file, in the order of the inputs, then `{"summary": ...}`; errors still go to stderr |
-| `--cpu=PATH` | only `plain`, before or after the command: the Pascal build has no other path (the x86-64 assembly LZO1X decoder is in the C library, not here). Any other path is refused (exit 2) naming `plain`; `--cpu plain` with a space is refused naming `--cpu=plain` |
+| `--cpu=PATH` | the LZO1X decoder's path, before or after the command: `asm` (the assembly decoder, in x86-64 and AArch64 builds; the default there) or `plain` (the Pascal code; `PLZO_NOASM=1` makes it the default). Both give the same results; only the speed changes. A path this build lacks is refused (exit 2) naming those it has; `--cpu asm` with a space is refused naming `--cpu=asm` |
 | `-o REPORT` | `report`: the file the report goes to (never over an existing one) |
 | `--with-file` | `report`: also copy the file beside the report as `plzo-report-NAME` |
 | `-r N` | `bench`: runs of each measure, the best counts (3 by default) |
@@ -123,7 +123,11 @@ Every method of the library compressed and decoded back on generated data
 (the generator, sizes and order of `tests/selftest.c`), with a digest of
 every compressed byte: `selftest: 1599 runs, 0 failures, digest A6EE854D` on
 every platform (CI checks it); then the container: `a`'s writer, its check
-and `x`'s reader at five levels, with `--crc32` and with a filter.
+and `x`'s reader at five levels, with `--crc32` and with a filter. Every
+decode is done on each path of the build (`3198 runs` with the assembly
+decoder: the digest, of the compressed bytes, is the same), and on `asm` a
+truncated stream must give what `plain` gives; `selftest --cpu=PATH` checks
+that path alone.
 
 ### `plzo --version`
 
@@ -137,14 +141,32 @@ target: x86_64-linux
 system: Linux 6.12.118+deb13-amd64 x86_64
 cpu: Intel(R) Xeon(R) CPU E5-2697A v4 @ 2.60GHz
 cpu_features: sse2 sse4.1 avx2
-cpu_path: plain
-cpu_paths_supported: plain
+cpu_path: asm
+cpu_paths_supported: plain asm
+asm_decoder: LZO1X, x86-64
 processors: 64
 default_threads: 8
 ```
 
 The commit comes from `PLZO_COMMIT` at build time; `make cli` sets it from
 git when it is not set.
+
+### `--cpu=PATH`
+
+LZO1X, what lzop writes, is decoded by the Pascal code (`plain`) or, in an
+x86-64 or AArch64 build, by a hand-written assembly decoder (`asm`:
+`asm/plzo_1x_d_x64.S`, `asm/plzo_1x_d_a64.S`), which is the default there.
+`make cli` links the one of the machine from the object the C library
+builds (`NOASM=1`: none), and `make cli-win64` the x86-64 one when MinGW's
+assembler is there. Both paths give the same return code, the same output
+length and the same bytes on any stream, damaged ones included
+(`make test-asm`: the assembly decoder against the C one, which the
+Pascal one matches); `asm` decodes about 1.5 times as fast (`x` on
+x86-64: 863 MB/s against 575, `plzo bench`). `PLZO_NOASM=1` makes
+`plain` the default; `--cpu` chooses either, to compare speeds or to rule
+a path out when chasing a bug. `--version` and `report` say which is in
+use (`cpu_path`) and which the build has (`cpu_paths_supported`,
+`asm_decoder`). The other formats have the Pascal decoders only.
 
 ### `--stats`
 
@@ -232,9 +254,11 @@ Where plzo differs from PJA, and why:
 - **`-1`..`-9`, `--crc32`, `--filter`, `--fast`, `--best`** are lzop's.
 - **No bands**: a file is one stream on one thread (and its check); the
   threads go to files.
-- **`--cpu`**: `plain` only.
+- **`--cpu`**: the LZO1X decoder's paths, `plain` and `asm`, not SIMD
+  copies of the models (plzo has no models).
 
-Tested by `tests/cli.sh` (122 cells with lzop and the samples, 114 without:
+Tested by `tests/cli.sh` (129 cells with lzop and the samples, 121 without, in a
+build with the assembly decoder; 126 and 118 in one without it:
 round trips at every level and option, byte-identity with lzop 1.04 and
 lzop's acceptance of every file plzo writes, every lzop variant read back as
 lzop reads it, names and `.tzo`, existing outputs, links, an output that is

@@ -27,7 +27,7 @@ uses
   {$ifdef UNIX} cthreads, BaseUnix, {$endif}
   {$ifdef MSWINDOWS} Windows, {$endif}
   SysUtils, Classes, plzo, plzofs, plzothread, plzostage, plzoinfo, plzosysinfo, plzotool, plzoreport,
-  plzobench, plzoselftest, plzoconsole;
+  plzobench, plzoselftest, plzoconsole, plzo1x;
 
 const
   { x refuses an original declared above this by default (--max-output) }
@@ -54,6 +54,8 @@ var
   bugFile: string;
   maxOutput: QWord;
   errors: Integer;
+  { --cpu chose the decoder's path (selftest then checks that one alone) }
+  cpuGiven: Boolean;
 
 type
   { One input: what it printed and whether it failed. Files are processed
@@ -223,7 +225,10 @@ begin
   Writeln('  --stats              a, x, t: where each file''s time went');
   Writeln('  --json               a, x, t, info, list: a JSON object per file, then a summary');
   Writeln('  -r N                 bench: runs of each, the best counts (default 3)');
-  Writeln('  --cpu=PATH           the decoder''s path: plain (the only one of this build)');
+  if LZO1X_ASM = '' then
+    Writeln('  --cpu=PATH           the decoder''s path: plain (the only one of this build)')
+  else
+    Writeln('  --cpu=PATH           the LZO1X decoder''s path: asm (', LZO1X_ASM, ' assembly, the default) or plain');
   Writeln('  --                   the rest are files');
   Writeln;
   Writeln('exit status: 0 all went through, 1 a file failed, 2 usage error, 3 a bug in plzo');
@@ -263,14 +268,21 @@ begin
   while (Result < ArgCount) and (Copy(args[Result], 1, 6) = '--cpu=') do Inc(Result);
 end;
 
-{ --cpu=PATH: this build has the plain path alone }
+{ --cpu=PATH: plain, or asm when the build has the assembly LZO1X decoder }
 procedure CheckCpu(const v: string);
+var p: string;
 begin
-  if LowerCase(v) = CPU_PATH then Exit;
-  if (LowerCase(v) = 'sse41') or (LowerCase(v) = 'avx2') or (LowerCase(v) = 'asm') or (LowerCase(v) = 'x64') then
-    UsageError('--cpu=' + v + ': this build does not have it; it has: ' + CPU_PATH +
-               ' (the Pascal build has no assembly decoder)');
-  UsageError('--cpu: plain, not "' + v + '"');
+  p := LowerCase(v);
+  if p = 'plain' then begin Lzo1xUseAsm := False; cpuGiven := True; Exit; end;
+  if (p = 'asm') and (LZO1X_ASM <> '') then begin Lzo1xUseAsm := True; cpuGiven := True; Exit; end;
+  if (p = 'asm') or (p = 'sse41') or (p = 'avx2') or (p = 'x64') or (p = 'x86-64') or (p = 'aarch64') or (p = 'neon') then
+    if LZO1X_ASM = '' then
+      UsageError('--cpu=' + v + ': this build does not have it; it has: ' + CpuPathsSupported +
+                 ' (no assembly decoder for this processor, or built with NOASM=1)')
+    else
+      UsageError('--cpu=' + v + ': this build does not have it; it has: ' + CpuPathsSupported);
+  if LZO1X_ASM = '' then UsageError('--cpu: plain, not "' + v + '"')
+  else UsageError('--cpu: plain or asm, not "' + v + '"');
 end;
 
 procedure CpuSpaced(next: Integer);
@@ -300,6 +312,8 @@ begin
   maxOutput := DEFAULT_MAX_OUTPUT;
   ReadArgs;
   SetupStdText;
+  { PLZO_NOASM=1: the plain decoder unless --cpu=asm says otherwise }
+  if GetEnvironmentVariable('PLZO_NOASM') = '1' then Lzo1xUseAsm := False;
   if ArgCount = 0 then Usage(2);
   i := 1;
   while (i < ArgCount) and (Copy(args[i], 1, 6) = '--cpu=') do begin
@@ -1273,7 +1287,7 @@ begin
   case command of
     cmReport: Finish(DoReport);
     cmBench: if methods then Finish(RunMethods(inputs, runs)) else Finish(RunBench(inputs, runs, BaseOptions));
-    cmSelftest: Finish(RunSelftest(quiet));
+    cmSelftest: Finish(RunSelftest(quiet, not cpuGiven));
   end;
   started := Seconds;
   if (outArg <> '') and (inputs.Count > 1) and not (DirectoryExists(outArg) or EndsWithSeparator(outArg)) then

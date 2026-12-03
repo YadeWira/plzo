@@ -74,11 +74,8 @@ static long long pz_decompress(const void* src, size_t n, void* dst, size_t cap,
 	size_t dlen = cap;
 	int r;
 	(void)param;
-#ifdef PLZO_ASM_X64
-	{
-		int plzo_1x_decode_x64(const unsigned char* s, size_t slen, unsigned char* d, size_t* dl);
-		r = plzo_1x_decode_x64((const unsigned char*)src, n, (unsigned char*)dst, &dlen);
-	}
+#ifdef PLZO_1X_ASM
+	r = PLZO_1X_ASM((const unsigned char*)src, n, (unsigned char*)dst, &dlen);
 #else
 	r = plzo_1x_decode((const unsigned char*)src, n, (unsigned char*)dst, &dlen, NULL, 0, 1);
 #endif

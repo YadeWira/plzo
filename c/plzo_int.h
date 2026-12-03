@@ -24,6 +24,17 @@ int plzo_1y_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen,
                    const uint8_t *dict, size_t dictlen, int safe);
 int plzo_1z_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen,
                    const uint8_t *dict, size_t dictlen, int safe);
+
+/* The hand-written LZO1X decoders (asm/): the same results as
+   plzo_1x_decode without a dictionary. PLZO_1X_ASM names the one this build
+   has (the Makefile defines PLZO_ASM_X64 or PLZO_ASM_A64; NOASM=1: none). */
+#if defined(PLZO_ASM_X64)
+int plzo_1x_decode_x64(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen);
+#  define PLZO_1X_ASM plzo_1x_decode_x64
+#elif defined(PLZO_ASM_A64)
+int plzo_1x_decode_a64(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen);
+#  define PLZO_1X_ASM plzo_1x_decode_a64
+#endif
 /* LZO1B / LZO1C / LZO1F (no dictionary support). */
 int plzo_1b_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int safe);
 int plzo_1c_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, int safe);

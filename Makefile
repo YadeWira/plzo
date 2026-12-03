@@ -12,16 +12,25 @@ LIBSRC := c/plzo_1x_d.c c/plzo_1bcf_d.c c/plzo_1b_d.c c/plzo_1c_d.c c/plzo_1f_d.
 LIBSRC := $(filter-out c/plzo_1bcf_d.c,$(LIBSRC))
 OBJ    := $(LIBSRC:c/%.c=$(BUILD)/%.o)
 
-# x86-64: hand-written LZO1X decoder (set NOASM=1 to disable)
+# x86-64 and AArch64: a hand-written LZO1X decoder (asm/; NOASM=1: the C one
+# alone). ASMOBJ is also what the Pascal command links (make cli).
 ARCH   := $(shell $(CC) -dumpmachine)
+ASMOBJ :=
 ifeq ($(NOASM),)
 ifneq ($(filter x86_64-%,$(ARCH)),)
 override CFLAGS += -DPLZO_ASM_X64
-OBJ    += $(BUILD)/plzo_1x_d_x64.o
+ASMOBJ := $(BUILD)/plzo_1x_d_x64.o
+endif
+ifneq ($(filter aarch64-% arm64-%,$(ARCH)),)
+override CFLAGS += -DPLZO_ASM_A64
+ASMOBJ := $(BUILD)/plzo_1x_d_a64.o
 endif
 endif
+OBJ    += $(ASMOBJ)
 
 $(BUILD)/plzo_1x_d_x64.o: asm/plzo_1x_d_x64.S | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/plzo_1x_d_a64.o: asm/plzo_1x_d_a64.S | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 all: $(BUILD)/libplzo.a $(BUILD)/libplzo.so $(BUILD)/liblzo2.so.2
@@ -59,20 +68,26 @@ FPC ?= fpc
 # the commit goes into plzo --version (PLZO_COMMIT, from git when not set)
 PLZO_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 CLI_UNITS := $(wildcard pas/*.pas pas/*.inc)
+# the assembly LZO1X decoder of this machine goes in too (PLZO_ASM; NOASM=1: not)
+CLI_ASM := $(if $(ASMOBJ),-dPLZO_ASM -Fo$(BUILD))
 cli: $(BUILD)/plzo
-$(BUILD)/plzo: src/plzo_cli.pas $(CLI_UNITS) | $(BUILD)
+$(BUILD)/plzo: src/plzo_cli.pas $(CLI_UNITS) $(ASMOBJ) | $(BUILD)
 	mkdir -p $(BUILD)/fpc
-	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -O3 -FU$(BUILD)/fpc -Fupas -Fipas -o$(BUILD)/plzo src/plzo_cli.pas
+	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -O3 -FU$(BUILD)/fpc -Fupas -Fipas $(CLI_ASM) -o$(BUILD)/plzo src/plzo_cli.pas
 
 # the command from the outside (tests/cli.sh); CLI_WORK: its work directory
 CLI_WORK ?= $(BUILD)/cli-test
 test-cli: $(BUILD)/plzo
 	bash tests/cli.sh $(BUILD)/plzo $(CLI_WORK)
 
-# the Windows build, cross-compiled (FPC's win64 units needed)
+# the Windows build, cross-compiled (FPC's win64 units needed), with the
+# x86-64 assembly decoder when MINGW64 (the assembler for its object) is there
+MINGW64 ?= x86_64-w64-mingw32-gcc
 cli-win64: | $(BUILD)
 	mkdir -p $(BUILD)/fpc-win64
-	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Twin64 -O3 -FU$(BUILD)/fpc-win64 -Fupas -Fipas -o$(BUILD)/plzo.exe src/plzo_cli.pas
+	if [ -z "$(NOASM)" ] && command -v $(MINGW64) >/dev/null; then \
+	  $(MINGW64) -c asm/plzo_1x_d_x64.S -o $(BUILD)/fpc-win64/plzo_1x_d_x64.o && asm="-dPLZO_ASM -Fo$(BUILD)/fpc-win64"; fi; \
+	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Twin64 -O3 -FU$(BUILD)/fpc-win64 -Fupas -Fipas $$asm -o$(BUILD)/plzo.exe src/plzo_cli.pas
 
 .PHONY: cli test-cli cli-win64
 
@@ -94,7 +109,8 @@ $(PLUG7Z): $(OBJ) $(BUILD)/plzo7z.o
 
 
 # the plugin driven as 7-Zip drives it: round trips and damaged streams, under
-# the sanitizers with the C decoder, and as built (x86-64: the assembly one)
+# the sanitizers with the C decoder, and as built (x86-64 and AArch64: the
+# assembly one)
 SAN := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 TEST7Z_FILES ?= README.md c/plzo_1x_999.c asm/plzo_1x_d_x64.S doc/PROVENANCE.md
 test-7z: $(OBJ) $(BUILD)/plzo7z.o
@@ -104,3 +120,15 @@ test-7z: $(OBJ) $(BUILD)/plzo7z.o
 	$(BUILD)/test_7z -fuzz 2000 $(TEST7Z_FILES)
 
 .PHONY: 7z 7z-win test-7z
+
+# the assembly LZO1X decoder against the C one (tests/asm_diff.c): LZO1X-1 and
+# LZO1X-999 streams of ASM_FILES, then ASM_FUZZ random inputs; every stream
+# whole, cut short and damaged, with exact, short and random output room
+ASM_FILES ?= README.md c/plzo_1x_999.c doc/PROVENANCE.md asm/plzo_1x_d_x64.S
+ASM_FUZZ  ?= 30000
+test-asm: $(ASMOBJ)
+	@if [ -z "$(ASMOBJ)" ]; then echo "test-asm: no assembly decoder in this build"; else \
+	  $(CC) $(CFLAGS) tests/asm_diff.c c/plzo_1x_d.c c/plzo_1x_c1.c c/plzo_1x_999.c $(ASMOBJ) -o $(BUILD)/asm_diff && \
+	  $(BUILD)/asm_diff -n $(ASM_FUZZ) $(ASM_FILES); fi
+
+.PHONY: test-asm
