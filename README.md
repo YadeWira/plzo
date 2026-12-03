@@ -104,9 +104,11 @@ byte at extraction. A mixed folder of 60 files (40 `.lzo` made by lzop
 | `-m5` | 8,299,574 B | 8,043,695 B | 3.1 % smaller |
 | `-m1` | 9,881,220 B | 8,837,234 B | 10.6 % smaller |
 
-Blocks of LZO1X-999 (`lzop -7` to `-9`, squashfs, JFFS2, UBIFS) are not
-taken yet: plzo now rebuilds them exactly, but the block's ZPAQL decoder
-(what lets any zpaq extract it) does not have LZO1X-999 yet.
+lzop files made with `-7` to `-9` (LZO1X-999) are taken too: the block's
+ZPAQL decoder has LZO1X-999 and `lzo1x_optimize`, so any zpaq rebuilds them
+(zpaq 7.15 included). 9 files of `lzop -1`, `-7` and `-9` (2 MB) with
+`-sat:plzo:lzop0 -m5`: 1,385,583 B against 1,478,027 B for `-m5` alone
+(6.3 % smaller).
 
 ## In 7-Zip and zpaq-std
 

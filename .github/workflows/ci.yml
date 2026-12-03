@@ -41,6 +41,7 @@ jobs:
           chmod +x zs/zpaq-std
           cp build/zpaqstd/plzo.so zs/codecs/
           for f in README.md Makefile c/plzo_1x_999.c doc/CLI.md; do lzop -q -3 -o zs/in/$(basename $f).lzo $f; cp $f zs/in/; done
+          lzop -q -9 -o zs/in/999.c.9.lzo c/plzo_1x_999.c   # LZO1X-999 in the ZPAQL
           (cd zs && ./zpaq-std a ma.zpaq in -mae:plzo:lzo1x:5 && ./zpaq-std a sa.zpaq in -sat:plzo:lzop0 -m5 | tee sa.log)
           grep -q 'lzop0' zs/sa.log
           for a in ma sa; do

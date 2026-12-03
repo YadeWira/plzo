@@ -5,20 +5,58 @@ stream of c/plzo_sa.c (doc/FORMAT-SA.md): records MEMBER (lzop header,
 verbatim), BLOCK (an lzop block's decoded data, recompressed here with the
 member's method) and RAW (verbatim bytes). It writes the original file.
 
-Covered methods: lzop 1 (LZO1X-1) and 2 (LZO1X-1(15)); the encoder only
-emits BLOCK records for those. M holds the segment, then a work area for one
-compressed block (M must be at least segment + 2^19 bytes).
-Each segment ends with reset(): several files may share a block."""
+Covered methods: lzop 1 (LZO1X-1), 2 (LZO1X-1(15)) and 3 (LZO1X-999 at
+levels 1 to 9, then lzo1x_optimize: doc/COMPRESSOR-1X-999.md and
+c/plzo_1x_opt.c); the encoder only emits BLOCK records for those. M holds the
+segment, then a work area for one compressed block and, for LZO1X-999, the
+optimized copy of it (M must be at least segment + 2^19 bytes). H needs 2^20
+words. Each segment ends with reset(): several files may share a block."""
 
 BLOCK = 49152
 LZOP_BLOCK = 262144
+NPOS = 262145           # positions of one lzop block, and one past the end
+MAX_OFF = 49151         # LZO1X-999 window
+MAX_LEN = 2048
+BOFF_MAX = 34
+LIT = 0                 # lzo1x_optimize's items
+K_M1 = 1
+K_M1L = 2
+K_M2 = 3
+K_M3 = 4
+K_M4 = 5
 
+# LZO1X-999 levels 1 .. 9
+lv_lazy = table([0, 0, 0, 0, 1, 1, 1, 2, 2, 2])
+lv_maxlazy = table([0, 0, 0, 0, 4, 16, 16, 32, 128, 4096])
+lv_good = table([0, 4096, 4096, 4096, 4096, 8, 8, 8, 32, 4096])
+lv_chain = table([0, 4, 8, 16, 16, 32, 128, 256, 2048, 4096])
+bo = array(35)          # per search: the smallest offset reaching each length
+# the big arrays last: reset() clears H only up to dict
 dict = array(16384)     # LZO1X-1 dictionary: block offsets (16 bits)
+head3 = array(16384)    # LZO1X-999: newest position + 1 per 3-byte bucket, 0 none
+head2 = array(65536)    # newest position + 1 per byte pair, 0 none
+prev3 = array(65536)    # the chain: the position + 1 before, ring of 64K
+best = array(NPOS)      # raw length + 1 of each position's own search, 0 not searched
+mlen = array(NPOS)      # the match at each searched position, after the rules
+moff = array(NPOS)
 
 n = 0                   # segment length
 obase = 0               # work area in M for the compressed block
 op = 0                  # write position in the work area
 method = 0
+level = 0
+src = 0                 # LZO1X-999: the block in M, its length
+sn = 0
+ins = 0                 # positions [0, ins) are in the hash tables
+foff = 0                # find()'s offset
+chain = 0               # the level's parameters
+tlazy = 0
+maxlazy = 0
+good = 0
+betterlv = 0
+cl = 0                  # the match the better-match rules work on
+co = 0
+pip = 0                 # optimize: read position in the stream
 
 
 def le32(p):
@@ -180,6 +218,496 @@ def compress1(src, slen, bits):
     return op - obase
 
 
+def h3(p):
+    a = M[src + p]
+    b = M[src + p + 1]
+    c = M[src + p + 2]
+    return ((0x9f5f * (((a << 5 ^ b) << 5) ^ c)) >> 5) & 16383
+
+
+def insert_upto(upto):
+    global ins
+    while ins < upto:
+        p = ins
+        ins += 1
+        if p + 2 <= sn:
+            head2[M[src + p] | (M[src + p + 1] << 8)] = p + 1
+        if p + 3 <= sn:
+            h = h3(p)
+            prev3[p & 65535] = head3[h]
+            head3[h] = p + 1
+
+
+def find(p, ch):
+    """longest match at p (the nearest among the longest), offset in foff;
+    bo[k]: the nearest offset reaching k. Stops at a candidate q giving a new
+    longest match longer than q's own search found."""
+    global foff
+    lim = sn - p
+    bl = 0
+    boff = 0
+    k = 0
+    while k <= BOFF_MAX:
+        bo[k] = 0
+        k += 1
+    if lim > MAX_LEN:
+        lim = MAX_LEN
+    if lim < 2:
+        foff = 0
+        return 0
+    cp = src + p
+    if lim >= 3:
+        qv = head3[h3(p)]
+        while qv != 0 and p - (qv - 1) <= MAX_OFF:
+            if ch == 0:
+                break
+            ch -= 1
+            q = qv - 1
+            qp = src + q
+            if M[qp] == M[cp] and M[qp + 1] == M[cp + 1] and M[qp + 2] == M[cp + 2]:
+                l = 3
+                while l < lim and M[qp + l] == M[cp + l]:
+                    l += 1
+                o = p - q
+                k = bl + 1
+                while k <= l and k <= BOFF_MAX:
+                    if bo[k] == 0:
+                        bo[k] = o
+                    k += 1
+                if l > bl:
+                    bl = l
+                    boff = o
+                    if l == lim:
+                        break
+                    bq = best[q]
+                    if bq != 0 and l >= bq:
+                        break
+            qv = prev3[q & 65535]
+    qv = head2[M[cp] | (M[cp + 1] << 8)]
+    if qv != 0 and p - (qv - 1) <= MAX_OFF:
+        bo[2] = p - (qv - 1)
+        if bl < 2:
+            bl = 2
+            boff = bo[2]
+    foff = boff
+    return bl
+
+
+def better():
+    """levels 8 and 9: the better-match rules on (cl, co)"""
+    global cl, co
+    if cl >= 10 and cl <= BOFF_MAX and co > 16384:
+        l9 = cl - 1
+        o9 = bo[l9]
+        if o9 == 0:
+            o9 = co
+        if o9 <= 16384:
+            cl = l9
+            co = o9
+        b8 = bo[l9 - 1]
+        if l9 <= 9 and (o9 > 2048 or l9 > 8) and b8 != 0 and b8 <= 2048 and b8 < o9:
+            cl = l9 - 1
+            co = b8
+    elif cl >= 4 and cl <= 9 and co > 2048:
+        b8 = bo[cl - 1]
+        if b8 != 0 and b8 <= 2048:
+            cl -= 1
+            co = b8
+
+
+def search(q, ch):
+    """each position is searched once"""
+    global cl, co
+    if best[q] != 0:
+        return
+    insert_upto(q)
+    cl = find(q, ch)
+    co = foff
+    best[q] = cl + 1
+    if betterlv != 0:
+        better()
+    mlen[q] = cl
+    moff[q] = co
+
+
+def codable(l, o, lits):
+    if l < 2:
+        return 0
+    if l == 2:
+        if lits >= 1 and lits <= 3 and o <= 1024:
+            return 1
+        return 0
+    if l == 3 and o > 3072 and lits >= 4:
+        return 0
+    return 1
+
+
+def extlen(l, lim):
+    if l <= lim:
+        return 1
+    return 2 + (l - lim - 1) // 255
+
+
+def clen(l, o, lits):
+    if l == 2:
+        return 2
+    if l <= 8 and o <= 2048:
+        return 2
+    if l == 3 and lits >= 4 and o <= 3072:
+        return 2
+    if o <= 16384:
+        return 2 + extlen(l - 2, 31)
+    return 2 + extlen(l - 2, 7)
+
+
+def litpen(a, b):
+    if a <= 3:
+        if b <= 3:
+            return 0
+        return 2
+    if a <= 18:
+        if b <= 18:
+            return 0
+        return 1
+    return 0
+
+
+def putmatch(l, o, lits):
+    global op
+    if l == 2:
+        o -= 1
+        M[op] = (o & 3) << 2
+        M[op + 1] = (o >> 2) & 255
+        op += 2
+    elif l <= 8 and o <= 2048:
+        o -= 1
+        M[op] = ((l - 1) << 5) | ((o & 7) << 2)
+        M[op + 1] = (o >> 3) & 255
+        op += 2
+    elif l == 3 and lits >= 4 and o <= 3072:
+        o -= 2049
+        M[op] = (o & 3) << 2
+        M[op + 1] = (o >> 2) & 255
+        op += 2
+    elif o <= 16384:
+        o -= 1
+        if l <= 33:
+            M[op] = 32 | (l - 2)
+            op += 1
+        else:
+            M[op] = 32
+            op += 1
+            putlen(l, 33)
+        M[op] = (o << 2) & 255
+        M[op + 1] = (o >> 6) & 255
+        op += 2
+    else:
+        o -= 16384
+        if l <= 9:
+            M[op] = 16 | ((o >> 11) & 8) | (l - 2)
+            op += 1
+        else:
+            M[op] = 16 | ((o >> 11) & 8)
+            op += 1
+            putlen(l, 9)
+        M[op] = (o << 2) & 255
+        M[op + 1] = (o >> 6) & 255
+        op += 2
+
+
+def compress999(s, slen, lvl):
+    """LZO1X-999 at level lvl into M[obase..]; returns the length"""
+    global op, src, sn, ins, chain, tlazy, maxlazy, good, betterlv
+    src = s
+    sn = slen
+    ins = 0
+    chain = lv_chain[lvl]
+    tlazy = lv_lazy[lvl]
+    maxlazy = lv_maxlazy[lvl]
+    good = lv_good[lvl]
+    betterlv = 0
+    if lvl >= 8:
+        betterlv = 1
+    k = 0
+    while k < 16384:
+        head3[k] = 0
+        k += 1
+    k = 0
+    while k < 65536:
+        head2[k] = 0
+        k += 1
+    k = 0
+    while k <= slen:
+        best[k] = 0
+        k += 1
+    op = obase
+    p = 0
+    lits = 0
+    while p < slen:
+        search(p, chain)
+        l = mlen[p]
+        o = moff[p]
+        if codable(l, o, lits) == 0 or op == obase and (l == 2 or lits == 0):
+            p += 1
+            lits += 1
+            continue
+        lazy = 0
+        a = 1
+        while a <= tlazy and l < maxlazy:
+            if p + a >= slen:
+                break
+            if a >= 2 and clen(l, o, lits) < 3:
+                break
+            ch = chain
+            if l >= good:
+                ch = chain >> 2
+            search(p + a, ch)
+            l1 = mlen[p + a]
+            if l1 >= 2:
+                g = a + litpen(lits, lits + a) + 2 * clen(l1, moff[p + a], lits + a)
+                c0 = 2 * clen(l, o, lits)
+                gain = 0
+                if g > c0:
+                    gain = g - c0
+                if l1 >= l + gain:
+                    lazy = a
+                    break
+            a += 1
+        if lazy >= 2 and codable(lazy, o, lits) != 0 and (lazy != 2 or op != obase) and clen(lazy, o, lits) <= lazy:
+            l = lazy
+        elif lazy != 0:
+            p += lazy
+            lits += lazy
+            continue
+        if lits != 0:
+            first = 0
+            if op == obase:
+                first = 1
+            putlits(src + p - lits, lits, first)
+        putmatch(l, o, lits)
+        p += l
+        lits = 0
+    if lits != 0:
+        first = 0
+        if op == obase:
+            first = 1
+        putlits(src + p - lits, lits, first)
+    M[op] = 17
+    M[op + 1] = 0
+    M[op + 2] = 0
+    op += 3
+    return op - obase
+
+
+# lzo1x_optimize (c/plzo_1x_opt.c) on the stream at M[obase .. obase+n):
+# items in best (kind | lowidx << 3 | rawlen << 11), mlen (length) and moff
+# (a match's place in the stream, a literal run's place in the block)
+
+def pushlit(n, pos, ln):
+    if n != 0 and (best[n - 1] & 7) == LIT:
+        mlen[n - 1] += ln
+        return n
+    best[n] = LIT
+    mlen[n] = ln
+    moff[n] = pos
+    return n + 1
+
+
+def readlen(c, base):
+    global pip
+    z = 0
+    while M[c + pip] == 0:
+        pip += 1
+        z += 1
+    v = base + 255 * z + M[c + pip]
+    pip += 1
+    return v
+
+
+def optimize(s, slen, cn):
+    """writes the optimized stream to M[obase+cn ..]; returns where it is"""
+    global pip
+    c = obase
+    n = 0
+    pip = 0
+    pos = 0
+    state = 0
+    eos = 0
+    found = 0
+    if M[c] > 17:
+        t = M[c] - 17
+        n = pushlit(n, 0, t)
+        pip = 1 + t
+        pos = t
+        state = 4
+        if t < 4:
+            state = t
+    while pip < cn:
+        st = pip
+        t = M[c + pip]
+        pip += 1
+        if t < 16 and state == 0:
+            r = t
+            if t == 0:
+                r = readlen(c, 15)
+            r += 3
+            n = pushlit(n, pos, r)
+            pip += r
+            pos += r
+            state = 4
+            continue
+        low = 0
+        if t < 16:
+            pip += 1
+            if state == 4:
+                kind = K_M1L
+                ln = 3
+            else:
+                kind = K_M1
+                ln = 2
+        elif t >= 64:
+            pip += 1
+            kind = K_M2
+            ln = (t >> 5) + 1
+        elif t >= 32:
+            kind = K_M3
+            ln = t & 31
+            if ln == 0:
+                ln = readlen(c, 31)
+            low = pip - st
+            pip += 2
+            ln += 2
+        else:
+            kind = K_M4
+            ln = t & 7
+            if ln == 0:
+                ln = readlen(c, 7)
+            o = ((t & 8) << 11) + ((M[c + pip] | (M[c + pip + 1] << 8)) >> 2)
+            low = pip - st
+            pip += 2
+            if o == 0:
+                eos = st
+                found = 1
+                break
+            ln += 2
+        best[n] = kind | (low << 3) | ((pip - st) << 11)
+        mlen[n] = ln
+        moff[n] = st
+        n += 1
+        pos += ln
+        lits = M[c + st + low] & 3
+        if lits != 0:
+            n = pushlit(n, pos, lits)
+            pip += lits
+            pos += lits
+        state = lits
+    if found == 0 or pos != slen:
+        error()
+    # the rewrite, in place (m <= i); pos: where item i starts in the block
+    i = 0
+    m = 0
+    pos = 0
+    while i < n:
+        kind = best[i] & 7
+        ln = mlen[i]
+        if kind == LIT:
+            m = pushlit(m, moff[i], ln)
+            pos += ln
+            i += 1
+            continue
+        q = 0
+        if i + 1 < n and (best[i + 1] & 7) == LIT:
+            q = mlen[i + 1]
+        if m != 0 and (best[m - 1] & 7) != LIT:
+            if (kind == K_M3 or kind == K_M4) and ln == 3:
+                if q == 0:
+                    m = pushlit(m, pos, 3)
+                    pos += 3
+                    i += 1
+                    continue
+                if q >= 4 and 3 + q <= 18:
+                    m = pushlit(m, pos, 3 + q)
+                    pos += 3 + q
+                    i += 2
+                    continue
+        elif m > 1:
+            pl = mlen[m - 1]
+            doit = 0
+            if kind == K_M1:
+                if pl >= 1 and pl <= 3 and q >= 4 and pl + 2 + q <= 18:
+                    doit = 1
+                if pl == 1 and q == 0:
+                    doit = 1
+            elif kind == K_M3 or kind == K_M4:
+                if ln == 3 and pl >= 1 and pl <= 3 and q >= 4 and pl + 3 + q <= 18:
+                    doit = 1
+            elif kind == K_M2:
+                if ln == 3 and pl >= 4 and q >= 4 and pl + 3 + q <= 18:
+                    doit = 1
+            if doit != 0:
+                mlen[m - 1] += ln + q
+                pos += ln + q
+                i += 1
+                if q != 0:
+                    i += 1
+                continue
+        best[m] = best[i]
+        mlen[m] = ln
+        moff[m] = moff[i]
+        m += 1
+        pos += ln
+        i += 1
+    # the encoding
+    o = obase + cn
+    tmp = o
+    lastlow = 0
+    k = 0
+    while k < m:
+        w = best[k]
+        if (w & 7) == LIT:
+            ln = mlen[k]
+            if k == 0 and ln <= 238:
+                M[o] = 17 + ln
+                o += 1
+            elif k != 0 and ln <= 3:
+                M[lastlow] = M[lastlow] | ln
+            elif ln <= 18:
+                M[o] = ln - 3
+                o += 1
+            else:
+                tt = ln - 18
+                M[o] = 0
+                o += 1
+                while tt > 255:
+                    M[o] = 0
+                    o += 1
+                    tt -= 255
+                M[o] = tt
+                o += 1
+            j = 0
+            while j < ln:
+                M[o + j] = M[s + moff[k] + j]
+                j += 1
+            o += ln
+        else:
+            rl = (w >> 11) & 255
+            j = 0
+            while j < rl:
+                M[o + j] = M[c + moff[k] + j]
+                j += 1
+            lastlow = o + ((w >> 3) & 255)
+            M[lastlow] = M[lastlow] & 252
+            o += rl
+        k += 1
+    if o - tmp + cn - eos != cn:
+        error()
+    j = 0
+    while j < cn - eos:
+        M[o + j] = M[c + eos + j]
+        j += 1
+    return tmp
+
+
 def outbe32(v):
     out((v >> 24) & 255)
     out((v >> 16) & 255)
@@ -189,14 +717,16 @@ def outbe32(v):
 
 def member(p, hl):
     """method of an lzop header at M[p .. p+hl)"""
-    global method
+    global method, level
     if hl < 25:
         error()
     q = p + 9
     version = (M[q] << 8) | M[q + 1]
     q += 4
+    level = 0
     if version >= 0x0940:
         q += 2
+        level = M[q + 1]
     method = M[q]
 
 
@@ -237,23 +767,29 @@ def main():
             need(i, 4 * nck + ulen)
             ck = i
             i += 4 * nck
+            where = obase
             if method == 1:
-                clen = compress1(i, ulen, 14)
+                cn = compress1(i, ulen, 14)
             elif method == 2:
-                clen = compress1(i, ulen, 13)
+                cn = compress1(i, ulen, 13)
+            elif method == 3 and level >= 1 and level <= 9:
+                cn = compress999(i, ulen, level)
+                if cn >= ulen:
+                    error()
+                where = optimize(i, ulen, cn)
             else:
                 error()
-            if clen >= ulen:
+            if cn >= ulen:
                 error()
             outbe32(ulen)
-            outbe32(clen)
+            outbe32(cn)
             k = 0
             while k < 4 * nck:
                 out(M[ck + k])
                 k += 1
             k = 0
-            while k < clen:
-                out(M[obase + k])
+            while k < cn:
+                out(M[where + k])
                 k += 1
             i += ulen
         elif tag == 3:
@@ -270,4 +806,4 @@ def main():
             error()
     # several files may share a block (ZS_QUERY_SEGMENTS): start the next
     # segment afresh (H and the registers back to zero; M starts over)
-    reset(65536)
+    reset(base(dict))

@@ -109,13 +109,13 @@ static const zs_codec pz_lzo1x = {
 
 /* ------------------------------------------------------------------------
  * "lzop0": a -sa codec (-sae / -sat) for lzop files (.lzo, .tzo, initramfs).
- * compress() undoes the LZO1X-1 / LZO1X-1(15) blocks that plzo rebuilds byte
+ * compress() undoes the LZO1X-1 / LZO1X-1(15) / LZO1X-999 blocks that plzo rebuilds byte
  * for byte (c/plzo_sa.c; the rest stays verbatim); the block's ZPAQL models
  * the result with a context-mixing model (sa/model.cfg) and its PCOMP
  * (sa/plzo_sa.zl) compresses those blocks again. EXPERIMENTAL format, version 0
  * (doc/FORMAT-SA.md): the name carries the version while the format may change.
  * ------------------------------------------------------------------------ */
-#define SA_COVERED 3u   /* methods the ZPAQL decoder rebuilds: lzop 1 and 2 */
+#define SA_COVERED 0x7ffu   /* methods the ZPAQL decoder rebuilds: lzop 1, 2 and 3 (LZO1X-999 levels 1-9) */
 
 static size_t sa_bound(size_t n, int level)
 {
@@ -161,7 +161,7 @@ static const char sa_info[] =
 	"author=plzo\n"
 	"repo=https://github.com/YadeWira/plzo (plugins/zpaqstd)\n"
 	"license=MIT\n"
-	"format=EXPERIMENTAL v0: lzop file with its LZO1X-1 / LZO1X-1(15) blocks decompressed (doc/FORMAT-SA.md)\n"
+	"format=EXPERIMENTAL v0: lzop file with its LZO1X-1 / LZO1X-1(15) / LZO1X-999 blocks decompressed (doc/FORMAT-SA.md)\n"
 	"notes=takes lzop files (.lzo, .tzo, initramfs) whose blocks plzo rebuilds byte for byte; "
 	"context-mixing model + ZPAQL PCOMP that recompresses the blocks (sa/plzo_sa.zl)\n"
 	"fallback_m=2,1\n";

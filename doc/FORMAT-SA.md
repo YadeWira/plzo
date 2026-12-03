@@ -42,11 +42,15 @@ record*
 |---|---|---|
 | 1, LZO1X-1 | `lzo1x_1` | yes |
 | 2, LZO1X-1(15) | `lzo1x_1_15` | yes |
-| 3, LZO1X-999 | `lzo1x_999` at the header's level, then `lzo1x_optimize` (exact) | not yet: the codec keeps its blocks RAW until it is |
+| 3, LZO1X-999 | `lzo1x_999` at the header's level (1-9), then `lzo1x_optimize` (exact) | yes |
 
 ## The block's ZPAQL
 
-`comp 3 3 16 $1+2 8` with zpaq's "mid" context-mixing model (an order-0 ICM,
-ISSEs of orders 1 to 5, a match model and a mixer: `sa/model.cfg`), and the
-PCOMP compiled from `sa/plzo_sa.zl` by `tools/zpaql/zpaqlc.py` (from PJA).
-M holds the segment and a work area for one compressed block (`$1+2`).
+`comp 9 16 20 $1+2 8` with a context-mixing model (an order-0 ICM, ISSEs of
+orders 1 to 5, a match model and a mixer: `sa/model_m4.cfg`), and the PCOMP
+compiled from `sa/plzo_sa.zl` by `tools/zpaql/zpaqlc.py` (from PJA). The PCOMP
+has the three compressors: LZO1X-1, LZO1X-1(15) and LZO1X-999 (levels 1-9,
+the model of [COMPRESSOR-1X-999.md](COMPRESSOR-1X-999.md)) followed by
+`lzo1x_optimize`. H is 2^20 words (4 MB: LZO1X-999's hash chains and one
+entry per position of an lzop block); M holds the segment, a work area for one
+compressed block and its optimized copy (`$1+2`).
