@@ -219,6 +219,18 @@ type
     procedure Execute; override;
   end;
 
+{ a failed write: TStream's EWriteError says only "Stream write error";
+  the system's reason (a full disk, a quota) is in the last OS error }
+function WriteFailure(e: Exception): string;
+var code: Integer;
+begin
+  Result := e.Message;
+  if e is EWriteError then begin
+    code := GetLastOSError;
+    if code <> 0 then Result := SysErrorMessage(code);
+  end;
+end;
+
 function TTee.Write(const Buffer; Count_: Longint): Longint;
 var was: TStage;
 begin
@@ -229,7 +241,7 @@ begin
     try
       a.WriteBuffer(Buffer, Count_);
     except
-      on e: Exception do begin failure := e.Message; StageEnter(was); Exit(0); end;
+      on e: Exception do begin failure := WriteFailure(e); StageEnter(was); Exit(0); end;
     end;
     StageEnter(was);
   end;
@@ -370,7 +382,7 @@ begin
     try
       dest.WriteBuffer(Buffer, Count_);
     except
-      on e: Exception do begin failure := e.Message; Exit(0); end;
+      on e: Exception do begin failure := WriteFailure(e); Exit(0); end;
     end;
   Inc(count, Count_);
 end;
