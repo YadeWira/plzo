@@ -18,8 +18,8 @@ disassembled. Implementation: `c/plzo_1_c.c`, `c/plzo_1f_c.c`. Harness:
 | lzo1a_compress | `plzo_1a_compress` | yes |
 | lzo1f_1_compress | `plzo_1f_1_compress` | yes (reference called with zero-filled work memory, see below) |
 | lzo1f_999_compress | `plzo_1f_999_compress` | yes |
-| lzo1_99_compress | `plzo_1_99_compress` | **no**: valid streams, about 55 % of fuzz inputs and 23 % of corpus files identical |
-| lzo1a_99_compress | `plzo_1a_99_compress` | **no**: same parser as lzo1_99, same rates |
+| lzo1_99_compress | `plzo_1_99_compress` | yes |
+| lzo1a_99_compress | `plzo_1a_99_compress` | yes (the lzo1_99 parse, LZO1A coding) |
 
 All six take `(src, slen, dst, &dlen, wrk)`. `wrk` is not used (it may be
 NULL). Tables are allocated internally: 32 KiB (lzo1, lzo1a), 64 KiB
@@ -125,9 +125,7 @@ known.
 * Every 3-byte match is codable (M2, the short form in literal state, or a
   3-byte M3).
 
-## lzo1_99_compress / lzo1a_99_compress (not solved)
-
-Established by probes:
+## lzo1_99_compress / lzo1a_99_compress
 
 * 8192 buckets of 8 entries; bucket hash
   `((0x9f5f * (p0<<10 ^ p1<<5 ^ p2)) >> 5) & 8191` (8 colliding decoys evict
@@ -136,25 +134,21 @@ Established by probes:
   (`c & 7`). `c` advances once per searched position; a match counts once,
   whatever its length (measured by moving a probe across matches of length
   3..20).
-* When a position is written into a bucket that still has empty entries,
-  every empty entry receives it.
+* Entries that the scan finds empty or out of the window take the searched
+  position too, so a fresh bucket holds 8 copies of it.
 * Positions inside a match are written to entry 0 of their own bucket (the
   last one wins). Position 0 is written to entry 0 before the loop.
-* The search scans the entries in order, keeps the longest match and the
-  first one on ties, and stops early once a match of length >= 9 is found
-  (a 9-byte match in entry 3 beats a 43-byte one in entries 4..7 but not one
-  in entries 0..2; an 8-byte match never stops the scan).
+* The search scans the entries in order. While the best match is shorter
+  than 9 bytes it keeps the longest (first one on ties). From 9 bytes on, a
+  later candidate replaces the best only if it is **nearer** and, with both
+  lengths counted up to 10, longer or also at 10. This is the rule of
+  lzo1b_9 / lzo1c_9 (COMPRESSOR-1B-1C.md), found there by reading the
+  dictionary out of the work memory; it explains what the notes of the
+  earlier attempts saw here ("a 9-byte match in entry 3 beats a 43-byte one
+  in entries 4..7", "a 12-byte match in entry 3 beats a 43-byte one in entry
+  0": the 12-byte one is nearer and reaches 10).
 * Window 8192, maximum length 264, matches start while 10 or more bytes
   remain and may run to the end of the input.
-
-Not explained: a candidate whose own earlier match was 10 bytes or longer is
-chosen over a longer candidate in an *earlier* entry (for example a
-12-byte match in entry 3 beats a 43-byte one in entry 0). Because the shared
-counter decides which entries survive, small modelling errors cascade, and
-plzo's parser (which ignores this rule and the early stop) gives identical
-output for about 55 % of fuzz inputs and 23 % of corpus files. Streams are
-always valid. lzo1b_99 (COMPRESSOR-1B-1C.md) shows the same unsolved
-behaviour and is probably the same dictionary.
 
 ## Verification
 
@@ -168,16 +162,16 @@ reference call and fills it with garbage before each plzo call.
        c/plzo_1_d.c c/plzo_1f_d.c -ldl -o cmp_1_1f
     ./cmp_1_1f [--only lzo1f_999] file...      # or: --fuzz COUNT [SEED]
 
-Results at the time of writing (corpus files up to 200 KB: 355; larger
-files up to 2 MB: 63; fuzz: 300 + 2000 inputs):
+Results (2026-12-03; the 438 corpus files whole, up to 2 MB; 3000 fuzz
+inputs, seed 11):
 
-| function | corpus <= 200 KB | corpus > 300 KB | fuzz |
-|---|---|---|---|
-| lzo1 | 355/355 | 63/63 | 2300/2300 |
-| lzo1a | 355/355 | 63/63 | 2300/2300 |
-| lzo1f_1 | 355/355 | 63/63 | 2300/2300 |
-| lzo1f_999 | 355/355 | 63/63 | 2300/2300 |
-| lzo1_99 | 83/355 | 8/63 | 167/300 |
-| lzo1a_99 | 83/355 | not run | 167/300 |
+| function | corpus | fuzz |
+|---|---|---|
+| lzo1 | 438/438 | 3000/3000 |
+| lzo1a | 438/438 | 3000/3000 |
+| lzo1_99 | 438/438 | 3000/3000 |
+| lzo1a_99 | 438/438 | 3000/3000 |
+| lzo1f_1 | 438/438 | 3000/3000 |
+| lzo1f_999 | 438/438 | 3000/3000 |
 
 No round-trip failure.

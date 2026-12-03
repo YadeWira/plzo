@@ -51,9 +51,8 @@ files (up to 200 KB each) from all 11 categories of a 93 GB collection.
 | part | against LZO 2.10 |
 |---|---|
 | decoders, all 9 formats (C, Pascal; LZO1X also in assembly) | same return code, same bytes, also on damaged and truncated streams (10^5 to 10^6 fuzz cases each) |
-| `lzo1x_1`, `_1_11`, `_1_12`, `_1_15`, `lzo1y_1`, `lzo1`, `lzo1a`, `lzo1f_1`, `lzo1f_999`, `lzo1c_999`, `lzo2a_999`, `lzo1b_999`, `lzo1b`/`lzo1c` levels 1-5 and 7, `lzo1x_optimize`, `lzo1y_optimize` | byte-identical on the whole corpus and on fuzz inputs |
+| `lzo1x_1`, `_1_11`, `_1_12`, `_1_15`, `lzo1y_1`, `lzo1`, `lzo1_99`, `lzo1a`, `lzo1a_99`, `lzo1b`/`lzo1c` at every level (1-9, 99), `lzo1b_999`, `lzo1c_999`, `lzo1f_1`, `lzo1f_999`, `lzo2a_999`, `lzo1x_optimize`, `lzo1y_optimize` | byte-identical on the whole corpus and on fuzz inputs |
 | `lzo1x_999`, `lzo1y_999`, `lzo1z_999`, levels 1-9 (`lzo1x_999_compress` is 8), also with a preset dictionary | byte-identical (438/438 files, and 1500 more at 256 KB; [doc/COMPRESSOR-1X-999.md](doc/COMPRESSOR-1X-999.md)) |
-| `lzo1b`/`lzo1c` levels 6, 8, 9, 99; `lzo1_99`, `lzo1a_99` | valid streams, mostly different bytes |
 | `.lzo` files (lzop) | every file lzop writes is read; `plzo a` writes lzop's file byte for byte for `-1` to `-9` |
 | the LZO 2.10 C API and a `liblzo2.so.2` drop-in | every function, same names, types and values |
 
@@ -64,7 +63,7 @@ Each part, since when, and how it is checked: [What plzo handles][wHandles].
 Not released yet: build it (below). It runs on Linux (x86-64, x86, arm64),
 macOS (Apple silicon) and Windows (x64, x86), tested by CI on each, and on
 Windows 10 and XP in VMs; every build writes the same bytes (the selftest's
-digest, `A6EE854D`, is checked on each): [installing][wInstall],
+digest, `555F67FB`, is checked on each): [installing][wInstall],
 [platforms][wPlat]. The command: [doc/CLI.md](doc/CLI.md), and
 [using plzo][wUsing] on the wiki.
 

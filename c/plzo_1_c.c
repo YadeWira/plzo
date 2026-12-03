@@ -158,21 +158,20 @@ int plzo_1a_compress(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen
 }
 
 /* ------------------------------------------------------------------------ */
-/* lzo1_99_compress / lzo1a_99_compress  (NOT byte-exact, see the doc)      */
+/* lzo1_99_compress / lzo1a_99_compress                                    */
 /* ------------------------------------------------------------------------ */
-/* What was established: 8192 buckets of 8 entries, bucket hash
+/* 8192 buckets of 8 entries, bucket hash
    ((0x9f5f * (p0 << 10 ^ p1 << 5 ^ p2)) >> 5) & 8191; one write counter c,
    advanced once per searched position (a match counts once), selects the
-   entry written for a searched position (c & 7); the first write into an
-   empty bucket fills every empty entry; positions inside a match are written
-   to entry 0 of their bucket; position 0 goes to entry 0. The search scans
-   the 8 entries in order and keeps the longest match (first one on ties),
-   maximum length 264, window 8192; matches start only while 10 or more bytes
-   remain and may run to the end of the input.
-   The reference prefers, in some cases, a match of 10 or more bytes from a
-   later entry over a longer one from an earlier entry; that rule was not
-   identified, so this parser produces valid but not always identical
-   streams. */
+   entry written for a searched position (c & 7); empty or out-of-window
+   entries met by the scan take the position too; positions inside a match
+   are written to entry 0 of their bucket; position 0 goes to entry 0.
+   The scan visits the 8 entries in order and keeps the longest match (first
+   one on ties) while the best is shorter than 9 bytes; from 9 bytes on, a
+   later candidate replaces it only if it is nearer and, with lengths counted
+   up to 10, longer or also at 10 (the rule of lzo1b_9/lzo1c_9).  Maximum
+   length 264, window 8192; matches start only while 10 or more bytes
+   remain and may run to the end of the input. */
 #define F99_BUCKETS 8192u
 
 static unsigned f99_hash(const uint8_t *p)
@@ -203,7 +202,13 @@ static int p1_99(const uint8_t *in, size_t n, uint8_t *out, size_t *olen, int va
                 if (en < 0 || p - (size_t)en > F1_MAXOFF) { b[k] = (int32_t)p; continue; }
                 if (lim > F1_MAXLEN) lim = F1_MAXLEN;
                 while (L < lim && in[(size_t)en + L] == in[p + L]) L++;
-                if (L > best) { best = L; boff = p - (size_t)en; }
+                if (best >= 9) {
+                    /* from 9 bytes on, only a nearer candidate replaces the
+                       best one, and only if it is longer or also reaches 10
+                       (lengths counted up to 10) */
+                    size_t l10 = L < 10 ? L : 10, b10 = best < 10 ? best : 10;
+                    if (p - (size_t)en < boff && (l10 > b10 || l10 == 10)) { best = L; boff = p - (size_t)en; }
+                } else if (L > best) { best = L; boff = p - (size_t)en; }
             }
             b[c & 7] = (int32_t)p; c++;
             if (best >= 3) {

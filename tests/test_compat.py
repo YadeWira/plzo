@@ -5,6 +5,7 @@ WRK = ctypes.create_string_buffer(1 << 21)
 def comp(lib, fn, d, level=None):
     cap = len(d) + len(d)//8 + 256; dst = ctypes.create_string_buffer(cap); dl = ctypes.c_size_t(cap)
     f = getattr(lib, fn)
+    ctypes.memset(WRK, 0, len(WRK))   # LZO 2.10 does not clear its dictionary (doc/COMPRESSOR-1B-1C.md)
     if level is None: r = f(d, ctypes.c_size_t(len(d)), dst, ctypes.byref(dl), WRK)
     else: r = f(d, ctypes.c_size_t(len(d)), dst, ctypes.byref(dl), WRK, None, ctypes.c_size_t(0), None, ctypes.c_int(level))
     return r, dst.raw[:dl.value]
@@ -20,7 +21,9 @@ tests = [('lzo1x_1_compress', None, 'lzo1x_decompress_safe'), ('lzo1x_1_11_compr
         [('lzo1c_999_compress', None, 'lzo1c_decompress_safe'), ('lzo2a_999_compress', None, 'lzo2a_decompress_safe'),
          ('lzo1y_1_compress', None, 'lzo1y_decompress_safe'), ('lzo1y_999_compress', None, 'lzo1y_decompress_safe'),
          ('lzo1_compress', None, 'lzo1_decompress'), ('lzo1a_compress', None, 'lzo1a_decompress'), ('lzo1f_1_compress', None, 'lzo1f_decompress_safe'), ('lzo1f_999_compress', None, 'lzo1f_decompress_safe'),
-         ('lzo1b_1_compress', None, 'lzo1b_decompress_safe'), ('lzo1b_999_compress', None, 'lzo1b_decompress_safe'), ('lzo1c_5_compress', None, 'lzo1c_decompress_safe')]
+         ('lzo1b_1_compress', None, 'lzo1b_decompress_safe'), ('lzo1b_999_compress', None, 'lzo1b_decompress_safe'), ('lzo1c_5_compress', None, 'lzo1c_decompress_safe'),
+         ('lzo1_99_compress', None, 'lzo1_decompress'), ('lzo1a_99_compress', None, 'lzo1a_decompress')] + \
+        [('lzo1%s_%d_compress' % (v, l), None, 'lzo1%s_decompress_safe' % v) for v in 'bc' for l in (6, 8, 9, 99)]
 for fn, lv, dfn in tests:
     same = cross = 0
     for f in files:

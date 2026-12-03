@@ -235,34 +235,41 @@ begin
   Result := (LongWord(QWord($9f5f) * x) shr 5) and ((LongWord(1) shl bits) - 1);
 end;
 
+{ the three families and the search rules are described in c/plzo_1bc_c.c
+  and doc/COMPRESSOR-1B-1C.md }
 type
+  TDdMode = (ddPlain, ddShort, ddFill);
+  TDdSel = (selNice, selLongest, selNear10);
   TDdPar = record
     bits, dd: LongWord;
+    mode: TDdMode;
+    sel: TDdSel;
     nice: SizeUInt;
     nins: LongWord;
-    ins: array[0..7] of Byte;
+    ins: array[0..3] of Byte;
+    k: LongWord;
   end;
 
 const
   DdTab: array[0..6] of TDdPar = (
-    (bits: 13; dd: 2; nice: 9; nins: 1; ins: (1, 0, 0, 0, 0, 0, 0, 0)),   { 4  exact }
-    (bits: 13; dd: 2; nice: 9; nins: 2; ins: (1, 2, 0, 0, 0, 0, 0, 0)),   { 5  exact }
-    (bits: 13; dd: 2; nice: 9; nins: 4; ins: (1, 2, 3, 4, 0, 0, 0, 0)),   { 6  approximate }
-    (bits: 12; dd: 4; nice: 9; nins: 2; ins: (1, 2, 0, 0, 0, 0, 0, 0)),   { 7  exact }
-    (bits: 12; dd: 4; nice: 9; nins: 4; ins: (1, 2, 3, 4, 0, 0, 0, 0)),   { 8  approximate }
-    (bits: 11; dd: 8; nice: 9; nins: 8; ins: (1, 2, 3, 4, 5, 6, 7, 8)),   { 9  approximate }
-    (bits: 13; dd: 8; nice: 9; nins: 8; ins: (1, 2, 3, 4, 5, 6, 7, 8)));  { 99 approximate }
+    (bits: 13; dd: 2; mode: ddPlain; sel: selNice;    nice: 9; nins: 1; ins: (1, 0, 0, 0); k: 0),   { 4 }
+    (bits: 13; dd: 2; mode: ddPlain; sel: selNice;    nice: 9; nins: 2; ins: (1, 2, 0, 0); k: 0),   { 5 }
+    (bits: 13; dd: 2; mode: ddShort; sel: selNice;    nice: 9; nins: 0; ins: (0, 0, 0, 0); k: 4),   { 6 }
+    (bits: 12; dd: 4; mode: ddPlain; sel: selNice;    nice: 9; nins: 2; ins: (1, 2, 0, 0); k: 0),   { 7 }
+    (bits: 12; dd: 4; mode: ddShort; sel: selNice;    nice: 9; nins: 0; ins: (0, 0, 0, 0); k: 8),   { 8 }
+    (bits: 12; dd: 4; mode: ddFill;  sel: selNear10;  nice: 0; nins: 0; ins: (0, 0, 0, 0); k: 0),   { 9 }
+    (bits: 13; dd: 8; mode: ddFill;  sel: selLongest; nice: 0; nins: 0; ins: (0, 0, 0, 0); k: 0));  { 99 }
 
 function CompressDd(inp: PByte; n: SizeUInt; dst: PByte; var dlen: SizeUInt;
   dict: PLongWordArr; const P: TDdPar; c: Boolean): Integer;
 var
   e: TEnc;
-  ip, maxoff, nent, i, bestL, bestoff, L, off, q: SizeUInt;
-  g, dd, j, k, cc: LongWord;
+  ip, maxoff, nent, i, bestL, bestoff, L, off, q, l10, b10, k: SizeUInt;
+  g, dd, msk, j, cc: LongWord;
   b: PLongWord;
 begin
   if c then maxoff := 16383 else maxoff := 65535;
-  g := 0; dd := P.dd;
+  g := 0; dd := P.dd; msk := dd - 1;
   nent := SizeUInt(dd) shl P.bits;
   EncInit(e, inp, n, dst, c);
   for i := 0 to nent - 1 do dict[i] := NIL_POS;
@@ -278,22 +285,62 @@ begin
       if (inp[cc] <> inp[ip]) or (inp[cc + 1] <> inp[ip + 1]) or (inp[cc + 2] <> inp[ip + 2]) then continue;
       off := ip - cc;
       L := 3 + MatchLen(inp + cc + 3, inp + ip + 3, n - ip - 3);
-      if L > bestL then
+      if (P.sel = selNear10) and (bestL >= 9) then
+      begin
+        if L < 10 then l10 := L else l10 := 10;
+        if bestL < 10 then b10 := bestL else b10 := 10;
+        if (off < bestoff) and ((l10 > b10) or (l10 = 10)) then begin bestL := L; bestoff := off; end;
+      end
+      else if L > bestL then
       begin
         bestL := L; bestoff := off;
-        if L >= P.nice then break;
+        if (P.sel = selNice) and (L >= P.nice) then break;
       end;
     end;
     if (bestL = 3) and (bestoff > M2_MAX_OFF) then bestL := 0;
-    b[g and (dd - 1)] := LongWord(ip); Inc(g);
+    if (P.mode = ddFill) and (ip <> 0) then
+      for j := 0 to dd - 1 do
+        if (b[j] = NIL_POS) or (ip - b[j] > maxoff) then b[j] := LongWord(ip);
+    b[g and msk] := LongWord(ip); Inc(g);
     if bestL <> 0 then
     begin
       EncMatch(e, ip, bestL, bestoff);
-      for k := 0 to P.nins - 1 do
-      begin
-        q := ip + P.ins[k];
-        if (P.ins[k] >= bestL) or (q + 3 > n) then continue;
-        dict[SizeUInt(Hash3(inp + q, P.bits)) * dd + (g and (dd - 1))] := LongWord(q); Inc(g);
+      case P.mode of
+        ddPlain:
+          for j := 0 to P.nins - 1 do
+          begin
+            q := ip + P.ins[j];
+            if (P.ins[j] >= bestL) or (q + 3 > n) then continue;
+            dict[SizeUInt(Hash3(inp + q, P.bits)) * dd + (g and msk)] := LongWord(q); Inc(g);
+          end;
+        ddShort:
+          if bestL > 8 then
+          begin
+            k := 1;
+            while (k <= P.k) and (ip + k + 3 <= n) do
+            begin
+              dict[SizeUInt(Hash3(inp + ip + k, P.bits)) * dd + (g and msk)] := LongWord(ip + k); Inc(g);
+              Inc(k);
+            end;
+          end
+          else
+          begin
+            k := 1;
+            while (k < bestL) and (ip + k + 3 <= n) do
+            begin
+              dict[SizeUInt(Hash3(inp + ip + k, P.bits)) * dd] := LongWord(ip + k);
+              Inc(k);
+            end;
+          end;
+        ddFill:
+          begin
+            k := 1;
+            while (k < bestL) and (ip + k + 3 <= n) do
+            begin
+              dict[SizeUInt(Hash3(inp + ip + k, P.bits)) * dd] := LongWord(ip + k);
+              Inc(k);
+            end;
+          end;
       end;
       Inc(ip, bestL);
     end

@@ -1,8 +1,7 @@
 { plzo - LZO1 / LZO1A compatible compressors (lzo1, lzo1a, lzo1_99,
   lzo1a_99); native FreePascal port of c/plzo_1_c.c. Output is
-  byte-identical to the C code (lzo1/lzo1a are byte-exact with liblzo2,
-  the _99 variants give valid streams that are often but not always
-  identical; see doc/COMPRESSOR-1-1A-1F.md).
+  byte-identical to the C code, and all four are byte-exact with liblzo2
+  (see doc/COMPRESSOR-1-1A-1F.md).
   SPDX-License-Identifier: MIT }
 unit plzo1;
 
@@ -175,7 +174,7 @@ function P1_99(inp: PByte; n: SizeUInt; outp: PByte; var olen: SizeUInt; va: Boo
 var
   bk, b: PLongInt;
   e: TP1Enc;
-  p, i, best, boff, q, L, lim: SizeUInt;
+  p, i, best, boff, q, L, lim, l10, b10: SizeUInt;
   c: LongWord;
   k: Integer;
   en: LongInt;
@@ -200,7 +199,16 @@ begin
         if (en < 0) or (p - SizeUInt(en) > F1_MAXOFF) then begin b[k] := LongInt(p); continue; end;
         if lim > F1_MAXLEN then lim := F1_MAXLEN;
         while (L < lim) and (inp[SizeUInt(en) + L] = inp[p + L]) do Inc(L);
-        if L > best then begin best := L; boff := p - SizeUInt(en); end;
+        if best >= 9 then
+        begin
+          { from 9 bytes on, only a nearer candidate that is longer or also
+            reaches 10 (lengths counted up to 10) replaces the best one }
+          if L < 10 then l10 := L else l10 := 10;
+          if best < 10 then b10 := best else b10 := 10;
+          if (p - SizeUInt(en) < boff) and ((l10 > b10) or (l10 = 10)) then
+          begin best := L; boff := p - SizeUInt(en); end;
+        end
+        else if L > best then begin best := L; boff := p - SizeUInt(en); end;
       end;
       b[c and 7] := LongInt(p); Inc(c);
       if best >= 3 then

@@ -14,19 +14,15 @@ somebody else's format, and what will be frozen and when.
 - **The decoders** give the same return code, the same output length and
   the same bytes as LZO 2.10's safe decoders on any input, damaged ones
   included. A release may only fix a case where they differ.
-- **The compressors that are byte-exact stay byte-exact**: once a function
-  writes what LZO 2.10 writes for every input tested, no later release may
-  change its output. Programs that store LZO streams and rebuild them by
-  recompressing (ytool, zpaq-std's `-sa`) depend on it. Today that is
-  `lzo1x_1`, `lzo1x_1_11`, `lzo1x_1_12`, `lzo1x_1_15`, `lzo1y_1`, `lzo1`,
-  `lzo1a`, `lzo1f_1`, `lzo1f_999`, `lzo1c_999`, `lzo2a_999`, `lzo1b_999`,
-  `lzo1b`/`lzo1c` levels 1-5 and 7, `lzo1x_optimize`, `lzo1y_optimize`,
-  and every level (1-9) of `lzo1x_999`, `lzo1y_999` and `lzo1z_999` (also
-  with a preset dictionary, `*_999_compress_dict`).
-- **The other compressors** (`lzo1b`/`lzo1c` 6, 8, 9, 99, `lzo1_99`,
-  `lzo1a_99`)
-  always write valid streams; their bytes may change between releases,
-  each time closer to LZO 2.10's, until they match.
+- **Every compressor writes LZO 2.10's bytes, and keeps writing them**: no
+  later release may change the output of any of them. Programs that store
+  LZO streams and rebuild them by recompressing (ytool, zpaq-std's `-sa`)
+  depend on it. That is `lzo1`, `lzo1_99`, `lzo1a`, `lzo1a_99`, `lzo1b` and
+  `lzo1c` at every level (1-9, 99), `lzo1b_999`, `lzo1c_999`, `lzo1f_1`,
+  `lzo1f_999`, `lzo1x_1`, `lzo1x_1_11`, `lzo1x_1_12`, `lzo1x_1_15`,
+  `lzo1y_1`, `lzo2a_999`, every level (1-9) of `lzo1x_999`, `lzo1y_999` and
+  `lzo1z_999` (also with a preset dictionary, `*_999_compress_dict`), and
+  `lzo1x_optimize` and `lzo1y_optimize`.
 - **The C API** (`include/lzo/*.h`): LZO 2.10's names, types and values.
   `build/liblzo2.so.2` keeps LZO's soname and symbols.
 

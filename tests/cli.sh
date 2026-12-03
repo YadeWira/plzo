@@ -297,7 +297,7 @@ check "bench: a, a --no-verify, write and x for each file" bash -c "
   '$PLZO' bench -r 1 '$W/in/text.txt' '$W/lzo/random.lzo' > '$W/s/b.txt' && grep -q '  a --no-verify' '$W/s/b.txt' &&
   grep -q '  write' '$W/s/b.txt' && [ \$(grep -c '^  x ' '$W/s/b.txt') -ge 2 ] && [ -z \"\$(ls -A '$W/in' | grep -v -x -F -f <(ls '$W/out'))\" ]"
 check "bench --methods: every method of the library" bash -c "'$PLZO' bench --methods -r 1 '$W/in/text.txt' | grep -q 'lzo2a_999'"
-check "selftest: 0 failures, digest A6EE854D" bash -c "'$PLZO' selftest -q | grep -q '0 failures, digest A6EE854D'"
+check "selftest: 0 failures, digest 555F67FB" bash -c "'$PLZO' selftest -q | grep -q '0 failures, digest 555F67FB'"
 check "--version: the build, the target and the path" bash -c "
   '$PLZO' --version > '$W/s/v.txt' && grep -q '^plzo ' '$W/s/v.txt' && grep -q '^target: ' '$W/s/v.txt' && grep -q '^cpu_path: plain' '$W/s/v.txt' &&
   grep -q '^default_threads: ' '$W/s/v.txt'"

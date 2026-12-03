@@ -4,22 +4,19 @@ Written from black-box observation only. The only oracle was the system
 `liblzo2.so.2` (`lzo1b_N_compress`, `lzo1c_N_compress`, `lzo1b_compress`,
 `lzo1c_compress`) loaded at run time. Crafted inputs and real files were
 compressed, the output token streams were decoded, and the results were
-compared with plzo's model. No LZO source was read and the library was not
-disassembled. Implementation: `c/plzo_1bc_c.c`. Harness: `tests/cmp_1bc.c`.
+compared with plzo's model. For levels 6, 8, 9 and 99 the work memory the
+caller passes was also read back after each call: it holds the dictionary,
+so it shows which positions were written to which slot (`tests/wrkdump.c`).
+No LZO source was read and the library was not disassembled. Implementation: `c/plzo_1bc_c.c`. Harness: `tests/cmp_1bc.c`.
 Bitstreams: `doc/FORMAT-1B-1C-1F.md`.
 
 ## Status
 
 | function | byte-exact |
 |---|---|
-| lzo1b_1..5, lzo1b_7, lzo1b_999 | yes (corpus + fuzz) |
-| lzo1c_1..5, lzo1c_7 | yes (corpus + fuzz) |
+| lzo1b_1..9, lzo1b_99, lzo1b_999 | yes (corpus + fuzz) |
+| lzo1c_1..9, lzo1c_99 | yes (corpus + fuzz) |
 | lzo1c_999 | yes, separately: `plzo_1c_999_compress` (see COMPRESSOR-1C-2A.md) |
-| lzo1b/1c 6, 8, 9, 99 | **no**: plzo writes valid streams with a similar parser |
-
-For levels 6, 8, 9 and 99, about 3 to 5 % of corpus files come out
-identical (mostly small or incompressible ones). The decoders round-trip
-every stream.
 
 ## Entry points and quirks of the reference
 
@@ -86,39 +83,63 @@ every stream.
 
 * Bucket index `((0x9f5f * (((p0<<5 ^ p1)<<5) ^ p2)) >> 5) & (2^bits - 1)`,
   with `DD` entries per bucket.
-* **Writes go to entry `g mod DD`**, where `g` is one counter shared by all
-  buckets and incremented by every write. This is why a position's survival
-  depends on unrelated earlier matches (observed as an apparent "parity"
-  effect).
-* Search: scan the bucket in entry order. Keep the longest match (the first
-  one wins ties), and stop as soon as a match of length >= 9 is found. The
-  "3 bytes needs offset <= 8192" test is applied *after* the scan, so a far
+* **One write counter `g`, shared by all buckets.** A write "through the
+  counter" goes to entry `g mod DD` and advances `g`. This is why a
+  position's survival depends on unrelated earlier matches.
+* The search starts at position 0 and stops when fewer than 10 bytes remain.
+  Each searched position is written once through the counter, after its
+  search, whether it matched or not.
+* A 3-byte result with offset > 8192 is dropped *after* the scan, so a far
   3-byte match found first hides an equally long near one.
-* Every searched position is written (match or not). After a match, the
-  positions `ip+k` for `k` in the level's insert set (and `k < L`) are also
-  written, each through the counter.
-* The search starts at position 0.
 
-| level | bits | DD | inserted inside a match | status |
+| level | bits | DD | family | search |
 |---|---|---|---|---|
-| 4 | 13 | 2 | ip+1 | exact |
-| 5 | 13 | 2 | ip+1, ip+2 | exact |
-| 7 | 12 | 4 | ip+1, ip+2 | exact |
-| 6, 8, 9, 99 | ? | ? | includes positions up to the match end | not solved |
+| 4 | 13 | 2 | plain, inserts ip+1 | stop at 9 |
+| 5 | 13 | 2 | plain, inserts ip+1, ip+2 | stop at 9 |
+| 6 | 13 | 2 | short-match, K = 4 | stop at 9 |
+| 7 | 12 | 4 | plain, inserts ip+1, ip+2 | stop at 9 |
+| 8 | 12 | 4 | short-match, K = 8 | stop at 9 |
+| 9 | 12 | 4 | fill | nearer from 9 |
+| 99 | 13 | 8 | fill | longest |
 
-### What is known about 6, 8, 9, 99
+**Families** (what is written besides the searched position):
 
-* Single-collider eviction tests group the levels as {1,2,3}, {4,5,6},
-  {7,8}, {9} and {99,999}. That suggests 6 has the bucket shape of 4/5 and 8
-  that of 7. 99 has a 4x larger table (524288 bytes).
-* After a long run, the next match often has offset 1 relative to the
-  **last** position of the previous match. So these levels insert positions
-  up to the match end, not only `ip+1..ip+2`. Insert sets "all", "every
-  second", "first k plus last", combined with nice = 3/9/∞ and DD = 2/4/8, did
-  not reproduce the reference. Each guess changes the counter `g` and
-  therefore which entries survive, so near misses are hard to tell apart.
-* lzo1b_9 and 99 prefer *older* offsets on equal length more often than
-  4/5/7, which may mean another scan order or a larger DD.
+* *plain* (4, 5, 7): after a match of length L, the listed `ip+k` (k < L)
+  go through the counter.
+* *short-match* (6, 8): after a match of L <= 8 bytes, **every** position
+  inside it (`ip+1 .. ip+L-1`) is written to **entry 0** of its own bucket,
+  without the counter; after a longer match, `ip+1 .. ip+K` go through the
+  counter.
+* *fill* (9, 99): before its counter write, a searched position (except
+  position 0) also takes **every entry of its bucket that is empty or out of
+  the window**, so a fresh bucket holds DD copies of it. After a match,
+  every position inside it goes to entry 0 of its bucket, without the
+  counter.
+
+**Search rules** (the bucket is scanned in entry order, 0 to DD-1):
+
+* *stop at 9*: keep the longest match, the first one on ties, and stop at
+  the first one of 9 bytes or more.
+* *longest*: keep the longest, first one on ties, never stop.
+* *nearer from 9*: keep the longest (first on ties) while the best is
+  shorter than 9 bytes. From 9 bytes on, a later candidate replaces the best
+  only if it is **nearer** and, with both lengths counted up to 10, **longer
+  or also at 10**. So a farther 17-byte match does not displace a 9-byte one
+  found first, and a nearer 10-byte match does displace a 15-byte one.
+
+### How they were found
+
+Reading the work memory after each call gives the dictionary itself. Slots
+are pointer-sized; slot `b*DD + j` is entry j of bucket b. Compressing
+growing prefixes of a file and diffing the dumps gives the writes made at
+each step. That showed the bucket shapes (12/4 for level 9, 13/8 for 99),
+the entry-0 writes of positions inside a match, the fill of empty entries,
+and that the counter entry is (number of searched positions so far) mod DD
+(165/165 writes on a text file). The search rules were then fitted on the
+candidate sets visible in the dump (bucket contents, true match lengths,
+chosen offset): "nearer from 9" explains 405 of 406 decisions on five
+files; the last one is a position written inside the preceding match,
+which a prefix dump only shows one step later.
 
 ## lzo1b_999
 
@@ -134,7 +155,8 @@ and fuzz inputs tested.
 `tests/cmp_1bc.c` compares every level with the reference, byte for byte, on
 files and on structured random inputs (noise, small alphabets, runs, near and
 far copies, short repeated keys, up to 300 KB). It also decodes each stream
-with plzo's decoders:
+with plzo's decoders. Every level is byte-identical on all 438 corpus files
+(whole, up to 2 MB) and on 3000 fuzz inputs per level:
 
     cc -O2 -std=c99 -Ic tests/cmp_1bc.c c/plzo_1bc_c.c c/plzo_1b_d.c \
        c/plzo_1c_d.c -ldl -o cmp_1bc

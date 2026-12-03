@@ -2,8 +2,7 @@
  * Written from black-box observation only: the behaviour was reconstructed by
  * comparing outputs of the reference library with crafted and real inputs
  * (see doc/COMPRESSOR-1B-1C.md and doc/PROVENANCE.md).
- * Byte-exact: 1B/1C levels 1-5 and 7, lzo1b_999.  Levels 6, 8, 9 and 99 give
- * valid streams that are not yet identical to the reference.
+ * Byte-exact: 1B/1C levels 1-9 and 99, and lzo1b_999.
  * SPDX-License-Identifier: MIT
  */
 #include <stdlib.h>
@@ -164,12 +163,29 @@ static int compress_fast(const uint8_t *in, size_t n, uint8_t *dst, size_t *dlen
 
 
 /* ------------------------------------------------------------------ */
-/* levels 4..9 / 99: a 3-byte hash selects a bucket of DD positions.
-   Writes go to entry (counter mod DD), with one counter shared by all
-   buckets and advanced by every write.  A search scans the bucket in entry
-   order, keeps the longest match (first one on ties) and stops early when a
-   match of `nice` bytes is found.  Besides every searched position, the
-   positions start+k (k in ins[]) inside each match are written too. */
+/* levels 4..9 / 99: a 3-byte hash selects a bucket of DD positions.  One
+   write counter g is shared by all buckets; a write "through the counter"
+   goes to entry g mod DD and advances g.  Three families (see
+   doc/COMPRESSOR-1B-1C.md):
+
+   DD_PLAIN (4, 5, 7)  each searched position through the counter; after a
+                       match, ip+k for k in ins[] (k < L) through the counter.
+   DD_SHORT (6, 8)     searched positions as above; after a match of L <= 8
+                       every ip+k (0 < k < L) goes to entry 0 of its bucket
+                       without the counter; after a longer match ip+1..ip+K
+                       go through the counter.
+   DD_FILL  (9, 99)    a searched position (but position 0) first takes every
+                       entry of its bucket that is empty or out of the window,
+                       then one through the counter; after a match every ip+k
+                       (0 < k < L) goes to entry 0, without the counter.
+
+   Search: the bucket is scanned in entry order.  PLAIN and SHORT keep the
+   longest match (first one on ties) and stop at the first one of `nice`
+   bytes.  Level 99 keeps the longest (first on ties) and never stops.
+   Level 9 keeps the longest (first on ties) while the best is shorter than
+   9 bytes; from 9 bytes on, a later candidate replaces it only if it is
+   nearer and, with lengths counted up to 10, longer or also at 10.  A 3-byte
+   result farther than 8192 is dropped after the scan. */
 
 static uint32_t hash3(const uint8_t *p, unsigned bits)
 {
@@ -177,11 +193,16 @@ static uint32_t hash3(const uint8_t *p, unsigned bits)
     return ((0x9f5fu * x) >> 5) & ((1u << bits) - 1);
 }
 
+enum { DD_PLAIN, DD_SHORT, DD_FILL };
+enum { SEL_NICE, SEL_LONGEST, SEL_NEAR10 };
+
 typedef struct {
     int c;
     unsigned bits, dd;      /* bucket index bits, entries per bucket */
-    size_t nice;
-    unsigned nins; unsigned char ins[8];
+    int mode, sel;
+    size_t nice;            /* SEL_NICE: stop at a match this long */
+    unsigned nins; unsigned char ins[4];   /* DD_PLAIN: positions after a match */
+    unsigned k;             /* DD_SHORT: positions after a long match */
 } dd_par;
 
 static int compress_dd(const uint8_t *in, size_t n, uint8_t *dst, size_t *dlen,
@@ -189,7 +210,7 @@ static int compress_dd(const uint8_t *in, size_t n, uint8_t *dst, size_t *dlen,
 {
     enc_t e;
     size_t ip = 0, maxoff = P->c ? 16383 : 65535;
-    unsigned g = 0, dd = P->dd;
+    unsigned g = 0, dd = P->dd, msk = P->dd - 1;
     size_t nent = (size_t)dd << P->bits;
     memset(&e, 0, sizeof e);
     e.in = in; e.n = n; e.op = dst; e.c = P->c;
@@ -206,19 +227,39 @@ static int compress_dd(const uint8_t *in, size_t n, uint8_t *dst, size_t *dlen,
             if (in[c] != in[ip] || in[c + 1] != in[ip + 1] || in[c + 2] != in[ip + 2]) continue;
             off = ip - c;
             L = 3 + match_len(in + c + 3, in + ip + 3, n - ip - 3);
-            if (L > bestL) { bestL = L; bestoff = off; if (L >= P->nice) break; }
+            if (P->sel == SEL_NEAR10 && bestL >= 9) {
+                size_t l10 = L < 10 ? L : 10, b10 = bestL < 10 ? bestL : 10;
+                if (off < bestoff && (l10 > b10 || l10 == 10)) { bestL = L; bestoff = off; }
+            } else if (L > bestL) {
+                bestL = L; bestoff = off;
+                if (P->sel == SEL_NICE && L >= P->nice) break;
+            }
         }
         /* the codability test comes after the scan: a far 3-byte match that
            was found first hides an equally long near one */
         if (bestL == 3 && bestoff > M2_MAX_OFF) bestL = 0;
-        b[g++ & (dd - 1)] = (uint32_t)ip;
+        if (P->mode == DD_FILL && ip)
+            for (j = 0; j < dd; j++)
+                if (b[j] == NIL || ip - b[j] > maxoff) b[j] = (uint32_t)ip;
+        b[g++ & msk] = (uint32_t)ip;
         if (bestL) {
-            unsigned k;
+            size_t k;
             enc_match(&e, ip, bestL, bestoff);
-            for (k = 0; k < P->nins; k++) {
-                size_t q = ip + P->ins[k];
-                if (P->ins[k] >= bestL || q + 3 > n) continue;
-                dict[(size_t)hash3(in + q, P->bits) * dd + (g++ & (dd - 1))] = (uint32_t)q;
+            /* (positions inside a match that ends within the last 10 bytes
+               cannot be searched any more, so whether they are written does
+               not change the output) */
+            if (P->mode == DD_PLAIN) {
+                for (k = 0; k < P->nins; k++) {
+                    size_t q = ip + P->ins[k];
+                    if (P->ins[k] >= bestL || q + 3 > n) continue;
+                    dict[(size_t)hash3(in + q, P->bits) * dd + (g++ & msk)] = (uint32_t)q;
+                }
+            } else if (P->mode == DD_SHORT && bestL > 8) {
+                for (k = 1; k <= P->k && ip + k + 3 <= n; k++)
+                    dict[(size_t)hash3(in + ip + k, P->bits) * dd + (g++ & msk)] = (uint32_t)(ip + k);
+            } else {
+                for (k = 1; k < bestL && ip + k + 3 <= n; k++)
+                    dict[(size_t)hash3(in + ip + k, P->bits) * dd] = (uint32_t)(ip + k);
             }
             ip += bestL;
         } else ip++;
@@ -343,18 +384,16 @@ static int compress_1b_999(const uint8_t *src, size_t slen, uint8_t *dst, size_t
 static int run_level(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen,
                      void *wrk, int level, int c)
 {
-    /* parameters of the bucket levels; levels 6, 8, 9 and 99 are NOT
-       byte-exact yet (see doc/COMPRESSOR-1B-1C.md): they reuse the engine
-       with the closest parameters found, which gives valid but slightly
-       different streams. */
+    /* the bucket levels (doc/COMPRESSOR-1B-1C.md) */
     static const dd_par T[] = {
-        {0, 13, 2, 9, 1, {1}},                       /* 4  exact */
-        {0, 13, 2, 9, 2, {1, 2}},                    /* 5  exact */
-        {0, 13, 2, 9, 4, {1, 2, 3, 4}},              /* 6  approximate */
-        {0, 12, 4, 9, 2, {1, 2}},                    /* 7  exact */
-        {0, 12, 4, 9, 4, {1, 2, 3, 4}},              /* 8  approximate */
-        {0, 11, 8, 9, 8, {1, 2, 3, 4, 5, 6, 7, 8}},  /* 9  approximate */
-        {0, 13, 8, 9, 8, {1, 2, 3, 4, 5, 6, 7, 8}},  /* 99 approximate */
+        /* c bits dd mode       sel          nice  ins       k */
+        {0, 13, 2, DD_PLAIN, SEL_NICE,    9, 1, {1},    0},   /* 4 */
+        {0, 13, 2, DD_PLAIN, SEL_NICE,    9, 2, {1, 2}, 0},   /* 5 */
+        {0, 13, 2, DD_SHORT, SEL_NICE,    9, 0, {0},    4},   /* 6 */
+        {0, 12, 4, DD_PLAIN, SEL_NICE,    9, 2, {1, 2}, 0},   /* 7 */
+        {0, 12, 4, DD_SHORT, SEL_NICE,    9, 0, {0},    8},   /* 8 */
+        {0, 12, 4, DD_FILL,  SEL_NEAR10,  0, 0, {0},    0},   /* 9 */
+        {0, 13, 8, DD_FILL,  SEL_LONGEST, 0, 0, {0},    0},   /* 99 */
     };
     dd_par P;
     uint32_t *dict = (uint32_t *)wrk, *own = NULL;
