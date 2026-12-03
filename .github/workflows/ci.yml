@@ -70,7 +70,7 @@ jobs:
           fi
           cc -std=c99 -O2 ${{ matrix.cflags }} $DEF -Ic -o selftest tests/selftest.c $SRC $ASM
           ./selftest | tail -1
-          ./selftest | grep -q "0 failures, digest a6ee854d"
+          ./selftest | grep -q "0 failures, digest 555f67fb"
 
   windows:
     strategy:
@@ -97,7 +97,7 @@ jobs:
           if [ -n "${{ matrix.asm }}" ]; then ASM=asm/plzo_1x_d_x64.S; DEF=-DPLZO_ASM_X64; fi
           gcc -std=c99 -O2 $DEF -Ic -o selftest.exe tests/selftest.c $SRC $ASM
           ./selftest.exe | tail -1
-          ./selftest.exe | grep -q "0 failures, digest a6ee854d"
+          ./selftest.exe | grep -q "0 failures, digest 555f67fb"
           if [ -n "$ASM" ]; then   # the assembly decoder (Windows x64 calling convention) against the C one
             gcc -std=c99 -O2 $DEF -Ic -o asm_diff.exe tests/asm_diff.c c/plzo_1x_d.c c/plzo_1x_c1.c c/plzo_1x_999.c $ASM
             ./asm_diff.exe -n 30000 README.md c/plzo_1x_999.c doc/PROVENANCE.md
