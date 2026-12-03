@@ -30,3 +30,17 @@ for fn, lv, dfn in tests:
         ra, x = dec(ref, dfn, b, len(d)); rb, y = dec(ours, dfn, a, len(d))
         cross += (ra == rb == 0 and x == y == d)
     print('%-26s %-5s identical %3d/%d   cross-decode ok %3d/%d' % (fn, lv or '', same, len(files), cross, len(files)))
+# the post-pass (lzop -7..-9): LZO1X/LZO1Y-999 output, then each library's *_optimize in place
+# (dst holds the original data, as lzop passes it)
+for v in ('lzo1x', 'lzo1y'):
+    same = 0
+    for f in files:
+        d = open(f, 'rb').read()[:200000]
+        _, c = comp(ref, v + '_999_compress', d)
+        outs = []
+        for lib in (ref, ours):
+            buf = ctypes.create_string_buffer(c, len(c)); tmp = ctypes.create_string_buffer(d, len(d) + 1); tl = ctypes.c_size_t(len(d))
+            r = getattr(lib, v + '_optimize')(buf, ctypes.c_size_t(len(c)), tmp, ctypes.byref(tl), None)
+            outs.append((r, buf.raw[:len(c)], tmp.raw[:tl.value]))
+        same += (outs[0] == outs[1] and outs[0][0] == 0)
+    print('%-26s %-5s identical %3d/%d' % (v + '_optimize', '', same, len(files)))

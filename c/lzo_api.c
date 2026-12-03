@@ -98,7 +98,7 @@ int lzo1y_decompress_safe(SRC, lzo_voidp w) { (void)w; return plzo_1y_decode(src
 int lzo1y_decompress_dict_safe(SRC, lzo_voidp w, const lzo_bytep dict, lzo_uint dict_len)
 { (void)w; return plzo_1y_decode(src, src_len, dst, dst_len, dict, dict ? dict_len : 0, 1); }
 int lzo1y_optimize(lzo_bytep src, lzo_uint src_len, lzo_bytep dst, lzo_uintp dst_len, lzo_voidp w)
-{ (void)src; (void)src_len; (void)dst; (void)dst_len; (void)w; return LZO_E_NOT_YET_IMPLEMENTED; }
+{ (void)w; return plzo_1y_optimize(src, src_len, dst, *dst_len); }
 
 /* ---- LZO1Z ---- */
 int lzo1z_999_compress_level(SRC, lzo_voidp w, const lzo_bytep dict, lzo_uint dict_len, lzo_callback_p cb, int lv)

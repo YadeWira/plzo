@@ -1,4 +1,4 @@
-{ plzo - LZO1X stream post-pass ("optimize") as applied by lzop after
+{ plzo - LZO1X/LZO1Y stream post-pass ("optimize") as applied by lzop after
   LZO1X-999 compression; native FreePascal port of c/plzo_1x_opt.c (see the
   rules described there and in doc/FORMAT-LZOP.md section 9).
   The pass never changes the stream length.
@@ -14,6 +14,8 @@ uses plzo1x;
 { c/clen: LZO1X stream rewritten in place; orig/olen: the uncompressed data.
   Returns PLZO_OK or an error (stream left unchanged). }
 function Lzo1xOptimize(c: PByte; clen: SizeUInt; orig: PByte; olen: SizeUInt): Integer;
+{ the same pass on an LZO1Y stream (only M2's length field differs) }
+function Lzo1yOptimize(c: PByte; clen: SizeUInt; orig: PByte; olen: SizeUInt): Integer;
 
 implementation
 
@@ -58,7 +60,7 @@ begin
   Result := o;
 end;
 
-function Lzo1xOptimize(c: PByte; clen: SizeUInt; orig: PByte; olen: SizeUInt): Integer;
+function Optimize(y: Boolean; c: PByte; clen: SizeUInt; orig: PByte; olen: SizeUInt): Integer;
 label
   done;
 var
@@ -103,7 +105,8 @@ begin
     end
     else if t >= 64 then
     begin
-      Inc(ip); lowidx := 0; kind := K_M2; len := (t shr 5) + 1;
+      Inc(ip); lowidx := 0; kind := K_M2;
+      if y then len := (t shr 4) - 1 else len := (t shr 5) + 1;
     end
     else if t >= 32 then
     begin
@@ -197,6 +200,16 @@ begin
   Result := PLZO_OK;
 done:
   PlzoFreeMem(it); PlzoFreeMem(ot); PlzoFreeMem(tmp);
+end;
+
+function Lzo1xOptimize(c: PByte; clen: SizeUInt; orig: PByte; olen: SizeUInt): Integer;
+begin
+  Result := Optimize(False, c, clen, orig, olen);
+end;
+
+function Lzo1yOptimize(c: PByte; clen: SizeUInt; orig: PByte; olen: SizeUInt): Integer;
+begin
+  Result := Optimize(True, c, clen, orig, olen);
 end;
 
 end.

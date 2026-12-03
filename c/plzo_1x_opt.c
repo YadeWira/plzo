@@ -1,5 +1,6 @@
 /* plzo - LZO1X stream post-pass ("optimize") as applied by lzop after
- * LZO1X-999 compression.
+ * LZO1X-999 compression, and the same pass on LZO1Y (lzo1y_optimize; only
+ * M2's length field differs, same rules, byte-exact the same way).
  * Written from black-box observation only (see doc/PROVENANCE.md and
  * doc/FORMAT-LZOP.md section 9): the rules below were inferred by diffing
  * streams before and after the reference pass and then verified to be
@@ -61,7 +62,8 @@ static uint8_t *put_run_hdr(uint8_t *o, size_t n)
     return o;
 }
 
-int plzo_1x_optimize(uint8_t *c, size_t clen, const uint8_t *orig, size_t olen)
+/* y: 0 for LZO1X, 1 for LZO1Y (only M2's length field differs) */
+static int optimize(int y, uint8_t *c, size_t clen, const uint8_t *orig, size_t olen)
 {
     item_t *it, *ot;
     size_t n = 0, m = 0, ip = 0, op = 0, eos = 0, i, k;
@@ -94,7 +96,7 @@ int plzo_1x_optimize(uint8_t *c, size_t clen, const uint8_t *orig, size_t olen)
             ip++; lowidx = 0;
             if (state == 4) { kind = K_M1L; len = 3; } else { kind = K_M1; len = 2; }
         } else if (t >= 64) {
-            ip++; lowidx = 0; kind = K_M2; len = (t >> 5) + 1;
+            ip++; lowidx = 0; kind = K_M2; len = y ? (t >> 4) - 1 : (t >> 5) + 1;
         } else if (t >= 32) {
             len = t & 31; kind = K_M3;
             if (len == 0 && readlen(c, clen, &ip, 31, &len)) goto done;
@@ -174,3 +176,9 @@ done:
     free(it); free(ot); free(tmp);
     return rc;
 }
+
+int plzo_1x_optimize(uint8_t *c, size_t clen, const uint8_t *orig, size_t olen)
+{ return optimize(0, c, clen, orig, olen); }
+
+int plzo_1y_optimize(uint8_t *c, size_t clen, const uint8_t *orig, size_t olen)
+{ return optimize(1, c, clen, orig, olen); }

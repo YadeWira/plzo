@@ -9,7 +9,7 @@
 #      CORPUS (a directory of sample files), LZOP_SAMPLES (lzop files of
 #      every variant; read only, copied first)
 set -uo pipefail
-PLZO=$(realpath "$1"); W=$2
+PLZO=$(realpath "$1"); W=$(realpath -m "$2")
 LZOP_BIN=${LZOP_BIN:-/mnt/IA_LAB/agentes/plzo/tools-bin/x/usr/bin/lzop}
 CORPUS=${CORPUS:-/mnt/IA_LAB/agentes/plzo/corpus}
 LZOP_SAMPLES=${LZOP_SAMPLES:-/mnt/OSR_D3/fileFormatSamples/fileFormatSamples/archive/lzopVariantes}

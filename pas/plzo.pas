@@ -109,6 +109,8 @@ function PlzoMethodVariant(m: TPlzoMethod): TPlzoVariant;
 function PlzoMethodName(m: TPlzoMethod; level: Integer = 0): string;
 { length-preserving post-pass of lzop on LZO1X output (in place) }
 function PlzoOptimize1x(c: PByte; clen: SizeUInt; orig: PByte; olen: SizeUInt): Integer;
+{ the same on LZO1Y output }
+function PlzoOptimize1y(c: PByte; clen: SizeUInt; orig: PByte; olen: SizeUInt): Integer;
 
 { --- checksums --- }
 function PlzoAdler32(adler: LongWord; buf: Pointer; len: SizeUInt): LongWord;
@@ -240,6 +242,11 @@ end;
 function PlzoOptimize1x(c: PByte; clen: SizeUInt; orig: PByte; olen: SizeUInt): Integer;
 begin
   Result := Lzo1xOptimize(c, clen, orig, olen);
+end;
+
+function PlzoOptimize1y(c: PByte; clen: SizeUInt; orig: PByte; olen: SizeUInt): Integer;
+begin
+  Result := Lzo1yOptimize(c, clen, orig, olen);
 end;
 
 function PlzoAdler32(adler: LongWord; buf: Pointer; len: SizeUInt): LongWord;

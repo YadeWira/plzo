@@ -2,7 +2,7 @@
  * liblzo2 LZO1X-999 output (dlopen, test-only; the oracle is never linked into
  * plzo). Written from black-box observation only. SPDX-License-Identifier: MIT
  * usage: cmp_opt BLOCKSIZE FILE...   (each file split in BLOCKSIZE blocks,
- * levels 7..9, like lzop -7..-9) */
+ * levels 7..9, like lzop -7..-9; Y=1 in the environment checks LZO1Y) */
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +11,7 @@
 typedef int (*lvl_fn)(const uint8_t*, size_t, uint8_t*, size_t*, void*, const uint8_t*, size_t, void*, int);
 typedef int (*opt_fn)(uint8_t*, size_t, uint8_t*, size_t*, void*);
 int plzo_1x_optimize(uint8_t *c, size_t clen, const uint8_t *orig, size_t olen);
+int plzo_1y_optimize(uint8_t *c, size_t clen, const uint8_t *orig, size_t olen);
 static uint8_t wrk[1 << 24];
 int main(int argc, char **argv)
 {
@@ -19,8 +20,9 @@ int main(int argc, char **argv)
     long bs, eq = 0, tot = 0, chg = 0;
     int a, lv;
     if (!h || argc < 3) return 1;
-    ref = (lvl_fn)dlsym(h, "lzo1x_999_compress_level");
-    ropt = (opt_fn)dlsym(h, "lzo1x_optimize");
+    int y = getenv("Y") && *getenv("Y") == '1';
+    ref = (lvl_fn)dlsym(h, y ? "lzo1y_999_compress_level" : "lzo1x_999_compress_level");
+    ropt = (opt_fn)dlsym(h, y ? "lzo1y_optimize" : "lzo1x_optimize");
     bs = atol(argv[1]);
     for (a = 2; a < argc; a++) {
         FILE *f = fopen(argv[a], "rb");
@@ -34,7 +36,7 @@ int main(int argc, char **argv)
                 memcpy(r, c, cl);
                 ropt(r, cl, tmp, &tl, NULL);
                 if (memcmp(r, c, cl)) chg++;
-                plzo_1x_optimize(c, cl, in, n);
+                (y ? plzo_1y_optimize : plzo_1x_optimize)(c, cl, in, n);
                 tot++;
                 if (!memcmp(r, c, cl)) eq++;
                 else if (getenv("V")) printf("diff L%d %s\n", lv, argv[a]);

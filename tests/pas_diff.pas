@@ -53,7 +53,7 @@ var
   c_1, c_1a, c_1_99, c_1a_99, c_1f1, c_1f999: TCCompW;
   c_d1b, c_d1c, c_d1f, c_d1, c_d1a, c_d2a: TCDec;
   c_d1x, c_d1y, c_d1z: TCDecD;
-  c_opt: TCOpt;
+  c_opt, c_opty: TCOpt;
   c_adler, c_crc: TCSum;
   c_lzopc: TCLzopC; c_lzopd: TCLzopD; c_hinit: TCHdrInit;
   s_1z999: TLzoW;
@@ -117,6 +117,7 @@ begin
   c_d1y := TCDecD(Sym(lib, 'plzo_1y_decode'));
   c_d1z := TCDecD(Sym(lib, 'plzo_1z_decode'));
   c_opt := TCOpt(Sym(lib, 'plzo_1x_optimize'));
+  c_opty := TCOpt(Sym(lib, 'plzo_1y_optimize'));
   c_adler := TCSum(Sym(lib, 'plzo_adler32'));
   c_crc := TCSum(Sym(lib, 'plzo_crc32'));
   c_lzopc := TCLzopC(Sym(lib, 'plzo_lzop_compress'));
@@ -555,6 +556,28 @@ begin
   end;
   ms.Free;
   Report('lzo1x_optimize corpus', eq, tot, Format('  (%d streams changed by the pass)', [chg]));
+
+  { lzo1y: the C pass is byte-exact against liblzo2 (tests/cmp_opt.c, Y=1) }
+  eq := 0; tot := 0;
+  ms := TMemoryStream.Create;
+  for f := 0 to corpus.Count - 1 do
+  begin
+    ms.LoadFromFile(corpus[f]);
+    n := ms.Size; if n > 200 * 1024 then n := 200 * 1024;
+    src := ms.Memory;
+    cap := n + n div 8 + 1024;
+    if SizeUInt(Length(ca)) < cap then begin SetLength(ca, cap); SetLength(cb, cap); end;
+    lv := 7 + f mod 3;
+    cl := cap;
+    c_1y999(src, n, @ca[0], @cl, lv);
+    Move(ca[0], cb[0], cl);
+    r1 := c_opty(@ca[0], cl, src, n);
+    r2 := Lzo1yOptimize(@cb[0], cl, src, n);
+    Inc(tot);
+    if (r1 = r2) and CompareMem(@ca[0], @cb[0], cl) then Inc(eq);
+  end;
+  ms.Free;
+  Report('lzo1y_optimize corpus', eq, tot);
 
   { fuzz: valid streams (maybe with mutations, wrong orig length) }
   eq := 0; tot := 0;

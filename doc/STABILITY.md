@@ -20,9 +20,9 @@ somebody else's format, and what will be frozen and when.
   recompressing (ytool, zpaq-std's `-sa`) depend on it. Today that is
   `lzo1x_1`, `lzo1x_1_11`, `lzo1x_1_12`, `lzo1x_1_15`, `lzo1y_1`, `lzo1`,
   `lzo1a`, `lzo1f_1`, `lzo1f_999`, `lzo1c_999`, `lzo2a_999`, `lzo1b_999`,
-  `lzo1b`/`lzo1c` levels 1-5 and 7, `lzo1x_optimize`, and every level (1-9)
-  of `lzo1x_999`, `lzo1y_999` and `lzo1z_999` (also with a preset
-  dictionary, `*_999_compress_dict`).
+  `lzo1b`/`lzo1c` levels 1-5 and 7, `lzo1x_optimize`, `lzo1y_optimize`,
+  and every level (1-9) of `lzo1x_999`, `lzo1y_999` and `lzo1z_999` (also
+  with a preset dictionary, `*_999_compress_dict`).
 - **The other compressors** (`lzo1b`/`lzo1c` 6, 8, 9, 99, `lzo1_99`,
   `lzo1a_99`)
   always write valid streams; their bytes may change between releases,

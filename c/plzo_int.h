@@ -36,6 +36,7 @@ int plzo_2a_decode(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen, 
    orig/olen: the uncompressed data of the block. Returns PLZO_OK or an error
    (stream left unchanged). */
 int plzo_1x_optimize(uint8_t *c, size_t clen, const uint8_t *orig, size_t olen);
+int plzo_1y_optimize(uint8_t *c, size_t clen, const uint8_t *orig, size_t olen);
 /* Compressors (see plzo_1x_c1.c / plzo_1x_999.c). */
 int plzo_1x_1_compress_bits(const uint8_t *src, size_t slen, uint8_t *dst, size_t *dlen,
                             void *wrk, unsigned dbits);
