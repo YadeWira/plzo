@@ -3,10 +3,10 @@
   as tests/selftest.c), and a digest of every compressed byte: a build
   that prints another digest than 555F67FB writes other bytes (CI checks
   it on every platform). Then the lzop container: the same data through
-  a's writer, its check and x's reader. Every decode is done on each
-  path of the LZO1X decoder (plain, and asm when the build has it), or on
-  the one --cpu chose; on asm, a truncated stream must also give what the
-  plain decoder gives.
+  a's writer, its check and x's reader, and r's .plr of each .lzo rebuilt
+  by x. Every decode is done on each path of the LZO1X decoder (plain,
+  and asm when the build has it), or on the one --cpu chose; on asm, a
+  truncated stream must also give what the plain decoder gives.
   SPDX-License-Identifier: MIT }
 unit plzoselftest;
 
@@ -22,7 +22,7 @@ function RunSelftest(quiet: Boolean; allPaths: Boolean = True): Integer;
 
 implementation
 
-uses SysUtils, Classes, plzo, plzotool, plzo1x, plzosysinfo;
+uses SysUtils, Classes, plzo, plzotool, plzo1x, plzosysinfo, plzoplr;
 
 var rs: LongWord;
 function Rnd: LongWord;
@@ -51,6 +51,24 @@ const LEVELS: array[0..4] of Integer = (1, 3, 6, 7, 9);
   VARIANT: array[0..2] of string = ('', '--crc32', '--filter=3');
 var data: TBytes; n, k, f, fails: Integer; o: TPlzoLzopOptions; src, again: TBytesStream; outS, back: TMemoryStream;
     r: TCompressResult; written: QWord; warn: LongWord; err: string;
+
+  { r on the .lzo, checked by its own rebuild, then x on the .plr: the same .lzo }
+  function PlrRoundTrip(lzo: TMemoryStream): Boolean;
+  var a, b, plr, lzo2: TMemoryStream; rr: TRecompressResult; w: QWord; e: string;
+  begin
+    a := TMemoryStream.Create; b := TMemoryStream.Create; plr := TMemoryStream.Create; lzo2 := TMemoryStream.Create;
+    try
+      a.CopyFrom(lzo, 0); b.CopyFrom(lzo, 0); a.Position := 0; b.Position := 0;
+      rr := PlrRecompressV(a, b, plr);
+      plr.Position := 0;
+      Result := rr.ok and (rr.rebuilt = rr.blocks) and (PlrExtract(plr, lzo2, High(QWord), w, e) = PLR_OK) and
+                (lzo2.Size = lzo.Size) and CompareMem(lzo2.Memory, lzo.Memory, lzo.Size);
+      if not Result then Writeln('FAIL .plr of the lzop container: ', rr.error, e);
+    finally
+      a.Free; b.Free; plr.Free; lzo2.Free;
+    end;
+  end;
+
 begin
   fails := 0;
   n := 600000;
@@ -69,8 +87,8 @@ begin
         r := LzopCompressV(src, again, outS, o);
         outS.Position := 0;
         if r.ok and (LzopExtract(outS, back, High(QWord), written, warn, err) = LZOP_OK) and (back.Size = n) and
-           CompareMem(back.Memory, @data[0], n) then begin
-          if not quiet then Writeln(Format('lzop -%d %-10s     ok', [LEVELS[k], VARIANT[f]]));
+           CompareMem(back.Memory, @data[0], n) and PlrRoundTrip(outS) then begin
+          if not quiet then Writeln(Format('lzop -%d %-10s     ok, and its .plr', [LEVELS[k], VARIANT[f]]));
         end else begin
           Inc(fails);
           Writeln('FAIL lzop container -', LEVELS[k], ' variant ', f, ': ', r.error, err);

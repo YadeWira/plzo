@@ -11,6 +11,10 @@
                    the blocks and the original's size (x's --max-output is
                    applied to it before anything is decoded; list; info)
     DescribeFile   info and report: what a file is, and what plzo does
+    PlrRecompressV r: the .plr written while a thread of its own rebuilds
+                   the original from it and compares it with a second
+                   read of the input, as LzopCompressV does
+    PlrExtract     x, t: a .plr rebuilt, its size and BLAKE3 checked
 
   SPDX-License-Identifier: MIT }
 unit plzotool;
@@ -21,7 +25,7 @@ unit plzotool;
 
 interface
 
-uses SysUtils, Classes, plzo, plzoinfo;
+uses SysUtils, Classes, plzo, plzoinfo, plzoplr;
 
 const
   LZOP_MAGIC: array[0..8] of Byte = ($89, $4c, $5a, $4f, $00, $0d, $0a, $1a, $0a);
@@ -61,6 +65,26 @@ function LzopCompressV(inS, verifySrc, outS: TStream; const opt: TPlzoLzopOption
   words for a failure. warnings: LZOP_W_* }
 function LzopExtract(inS, outS: TStream; cap: QWord; out written: QWord; out warnings: LongWord;
   out err: string): Integer;
+
+type
+  TRecompressResult = record
+    ok, bug: Boolean;
+    error: string;
+    inSize, outSize: Int64;
+    blocks, rebuilt: QWord;   { the lzop file's compressed blocks, and those undone }
+    verifySeconds: Double;
+  end;
+
+{ r: inS an lzop file, verifySrc the same from its start (nil: --no-verify),
+  outS nil: -n. ok only when at least one block was undone. }
+function PlrRecompressV(inS, verifySrc, outS: TStream): TRecompressResult;
+
+{ list, info: the lzop header of a .plr's first member (False: none) }
+function PlrFirstHeader(const st: TPlrStats; out sc: TLzopScan): Boolean;
+
+{ x, t: a .plr to outS (nil: t), at most cap bytes. rc: PLR_OK, or a
+  PLR_E_* with err }
+function PlrExtract(inS, outS: TStream; cap: QWord; out written: QWord; out err: string): Integer;
 
 { "LZO1X-1(15)", "LZO1X-1", "LZO1X-999" }
 function MethodName(m: Integer): string;
@@ -214,6 +238,8 @@ type
     cmp: TCompare;
     rc: Integer;
     info: TPlzoLzopInfo;
+    plr: Boolean;             { the stream is a .plr (r), not a .lzo (a) }
+    plrErr: string;
     failure: string;
     busy: Double;
     procedure Execute; override;
@@ -393,14 +419,15 @@ begin
 end;
 
 procedure TVerifier.Execute;
-var r: TPipeReader; t: Double;
+var r: TPipeReader; t: Double; plrSt: TPlrStats;
 begin
   t := Seconds;
   r := TPipeReader.Create;
   r.pipe := pipe;
   try
     try
-      rc := PlzoLzopRead(r, cmp, info);
+      if plr then rc := PlrDecode(r, cmp, plrSt, plrErr)
+      else rc := PlzoLzopRead(r, cmp, info);
     except
       on e: Exception do begin failure := e.ClassName + ': ' + e.Message; rc := LZOP_E_ARG; end;
     end;
@@ -478,6 +505,102 @@ begin
     end;
     tee.pipe.Free;
     tee.Free;
+    rd.Free;
+  end;
+end;
+
+{ ---------- r ---------- }
+
+function PlrRecompressV(inS, verifySrc, outS: TStream): TRecompressResult;
+var tee: TTee; v: TVerifier; rd: TTimedReader; rc: Integer; extra: Byte; st: TPlrStats;
+begin
+  Result := Default(TRecompressResult);
+  tee := TTee.Create;
+  rd := TTimedReader.Create(inS);
+  v := nil;
+  try
+    tee.a := outS;
+    if verifySrc <> nil then begin
+      tee.pipe := TPipe.Create(1 shl 20);
+      v := TVerifier.Create(True);
+      v.plr := True;
+      v.pipe := tee.pipe;
+      v.cmp := TCompare.Create;
+      v.cmp.src := verifySrc;
+      v.Start;
+    end;
+    StageEnter(stEncode);
+    try
+      rc := PlrEncode(rd, tee, st);
+    finally
+      if v <> nil then begin
+        tee.pipe.CloseWrite;
+        v.Join;
+      end;
+      StageEnter(stNone);
+    end;
+    Result.inSize := rd.count;
+    Result.outSize := tee.count;
+    Result.blocks := st.blocks;
+    Result.rebuilt := st.rebuilt;
+    if tee.failure <> '' then begin Result.error := 'could not write it: ' + tee.failure; Exit; end;
+    if rc = PLR_E_NOTLZOP then begin Result.error := 'not a .lzo file'; Exit; end;
+    if rc = PLR_E_READ then begin Result.error := 'could not read it'; Exit; end;
+    if rc = PLR_E_NOMEM then begin Result.error := 'out of memory'; Exit; end;
+    if rc <> PLR_OK then begin
+      Result.bug := True; Result.error := 'recompression failed (' + IntToStr(rc) + ')'; Exit;
+    end;
+    if st.rebuilt = 0 then begin
+      if st.blocks = 0 then Result.error := 'every block of it is stored as it is (not compressed): nothing to undo; nothing written'
+      else Result.error := 'plzo rebuilds none of its ' + IntToStr(st.blocks) +
+        ' compressed block(s) byte for byte (not lzop''s compressors, or damaged); nothing written';
+      Exit;
+    end;
+    if v <> nil then begin
+      Result.verifySeconds := v.busy;
+      if v.failure <> '' then begin
+        Result.bug := True; Result.error := 'the check failed: ' + v.failure; Exit;
+      end;
+      if (v.rc <> PLR_OK) or v.cmp.mismatch or (v.cmp.count <> rd.count) or (verifySrc.Read(extra, 1) <> 0) then begin
+        Result.bug := True;
+        if v.cmp.mismatch or (v.rc = PLR_OK) then Result.error := 'its .plr does not rebuild the input'
+        else Result.error := 'its .plr does not rebuild (' + v.plrErr + ')';
+        Result.error := Result.error + ': a bug in plzo, or the file changed while it was read';
+        Exit;
+      end;
+    end;
+    Result.ok := True;
+  finally
+    if v <> nil then begin
+      v.cmp.Free;
+      v.Free;
+    end;
+    tee.pipe.Free;
+    tee.Free;
+    rd.Free;
+  end;
+end;
+
+
+function PlrExtract(inS, outS: TStream; cap: QWord; out written: QWord; out err: string): Integer;
+var c: TCap; rd: TTimedReader; st: TPlrStats;
+begin
+  err := ''; written := 0;
+  c := TCap.Create;
+  rd := TTimedReader.Create(inS);
+  try
+    c.dest := outS; c.cap := cap;
+    StageEnter(stDecode);
+    try
+      Result := PlrDecode(rd, c, st, err);
+    finally
+      StageEnter(stNone);
+    end;
+    written := c.count;
+    if c.failure <> '' then begin err := 'could not write it: ' + c.failure; Exit(PLR_E_WRITE); end;
+    if c.over then begin err := 'it rebuilds more than its trailer says'; Exit(PLR_E_CORRUPT); end;
+  finally
+    c.Free;
     rd.Free;
   end;
 end;
@@ -792,6 +915,74 @@ begin
   a.Str('summary', line);
 end;
 
+{ the lzop header the first MEMBER of a .plr holds (members = 0: none) }
+function PlrFirstHeader(const st: TPlrStats; out sc: TLzopScan): Boolean;
+var m: TMemoryStream; z: LongWord;
+begin
+  Result := False;
+  if Length(st.firstHeader) = 0 then Exit;
+  m := TMemoryStream.Create;
+  try
+    m.WriteBuffer(st.firstHeader[0], Length(st.firstHeader));
+    z := 0; m.WriteBuffer(z, 4);
+    m.Position := 0;
+    LzopScan(m, sc);
+    Result := sc.members = 1;
+  finally
+    m.Free;
+  end;
+end;
+
+procedure DescribePlr(const fileName: string; s: TStream; n: TInfoNode; maxOutput: QWord);
+var st: TPlrStats; sc: TLzopScan; rc: Integer; err, line: string; at: Int64; a: TInfoNode; written: QWord;
+begin
+  n.Str('format', 'plr (an lzop file with its blocks undone)');
+  n.Num('size', s.Size);
+  rc := PlrScan(s, st, err, at);
+  n.Num('version', PLR_VERSION);
+  n.Num('members', st.members);
+  n.Num('blocks_undone', st.rebuilt);
+  n.Num('undone_size', st.undoneSize);
+  n.Num('raw_size', st.rawSize);
+  if rc = PLR_OK then begin
+    n.Num('original_size', st.origSize);
+    n.Str('original_blake3_128', HashHex(st.hash));
+  end;
+  if PlrFirstHeader(st, sc) then begin
+    n.Str('lzop_method', MethodName(sc.header.method));
+    n.Str('lzop_option', LevelOption(sc.header.method, sc.header.level));
+  end;
+  if rc <> PLR_OK then begin
+    a := TInfoNode.Create(ikObject, 'damage');
+    n.Add(a);
+    if at >= 0 then a.Str('', err + ' at byte ' + IntToStr(at)) else a.Str('', err);
+  end;
+  a := TInfoNode.Create(ikObject, 'plzo');
+  n.Add(a);
+  a.Str('command', 'x');
+  if rc <> PLR_OK then begin
+    a.Bool('ok', False); a.Str('error', err);
+    line := 'does not rebuild it: ' + err;
+  end else if st.origSize > maxOutput then begin
+    a.Bool('ok', False);
+    a.Str('error', 'the original is larger than --max-output');
+    line := 'does not rebuild it: the original (' + IntToStr(st.origSize) + ' B) is larger than --max-output';
+  end else begin
+    s.Position := 0;
+    rc := PlrExtract(s, nil, st.origSize, written, err);
+    a.Bool('ok', rc = PLR_OK);
+    if rc = PLR_OK then begin
+      a.Num('original_size', written);
+      line := 'rebuilds it: the .lzo, ' + IntToStr(written) + ' B, its BLAKE3 verified';
+    end else begin
+      a.Str('error', err);
+      line := 'does not rebuild it: ' + err;
+    end;
+  end;
+  a.line := line;
+  a.Str('summary', line);
+end;
+
 procedure DescribeOther(const fileName: string; s: TStream; n: TInfoNode; estimate: Boolean;
   const opt: TPlzoLzopOptions);
 var a: TInfoNode; r: TCompressResult; null: TNullStream; o: TPlzoLzopOptions; line: string;
@@ -850,6 +1041,7 @@ begin
     { a bug met here is what a report is for: it goes in the description }
     try
       if IsLzop(s) then DescribeLzop(name, s, Result, showName, maxOutput)
+      else if IsPlr(s) then DescribePlr(name, s, Result, maxOutput)
       else DescribeOther(name, s, Result, estimate, opt);
     except
       on e: EStreamError do raise;

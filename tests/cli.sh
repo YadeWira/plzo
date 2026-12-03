@@ -1,6 +1,6 @@
 #!/bin/bash
 # The plzo command, from the outside (after PJA's pas/tests/cli.sh, MIT):
-# round trips, lzop compatibility, existing outputs, links, damage, a write
+# round trips, lzop compatibility, r and .plr, existing outputs, links, damage, a write
 # cut short, every usage error; t, info, report and its privacy, bench,
 # selftest, --stats and --json.
 #
@@ -222,10 +222,51 @@ check "--no-sync: the same .lzo" bash -c "'$PLZO' a -q --no-sync '$W/in/text.txt
 check "PLZO_SYNC_INLINE=1 (no committer): the same .lzo files" bash -c "
   PLZO_SYNC_INLINE=1 '$PLZO' a -q '$W'/in/* -o '$W/inl/' && for f in '$W'/lzo/*; do cmp -s \"\$f\" '$W/inl/'\$(basename \"\$f\") || exit 1; done"
 
+echo "--- r and .plr"
+mkdir -p "$W/r"
+check "r on every level and option: x gives back the very same .lzo" bash -c '
+  for o in -1 -3 -7 -9 --crc32 --filter=3; do
+    rm -rf "$W/r/lv" && "$PLZO" a -q $o "$W/in/text.txt" "$W/in/block1" -o "$W/r/lv/" &&
+    "$PLZO" r -q "$W"/r/lv/*.lzo && mkdir "$W/r/lv/x" &&
+    "$PLZO" x -q "$W"/r/lv/*.plr -o "$W/r/lv/x/" || exit 1
+    for f in text.txt block1; do cmp -s "$W/r/lv/$f.lzo" "$W/r/lv/x/$f.lzo" || exit 1; done
+  done'
+check "  r says how many blocks it undid; x on the .plr names x.lzo" bash -c "
+  cp '$W/lzo/text.txt.lzo' '$W/r/' && '$PLZO' r '$W/r/text.txt.lzo' | grep -q '1 of 1 block(s) undone' &&
+  mv '$W/r/text.txt.lzo' '$W/r/orig.lzo' && '$PLZO' x -q '$W/r/text.txt.lzo.plr' && cmp -s '$W/r/text.txt.lzo' '$W/r/orig.lzo'"
+check "  t, list and info read a .plr" bash -c "
+  '$PLZO' t '$W/r/text.txt.lzo.plr' | grep -q 'BLAKE3 verified' && '$PLZO' list '$W/r/text.txt.lzo.plr' | grep -q 'block(s) undone' &&
+  '$PLZO' info '$W/r/text.txt.lzo.plr' | grep -q 'format: plr'"
+check "  --no-verify and -th 4: the same .plr" bash -c "
+  '$PLZO' r -q --no-verify -th 4 '$W/r/orig.lzo' -o '$W/r/nv.plr' && '$PLZO' r -q '$W/r/orig.lzo' -o '$W/r/v.plr' && cmp -s '$W/r/nv.plr' '$W/r/v.plr'"
+check "  --json: blocks, blocks_undone, lzo_size, plr_size" bash -c "
+  '$PLZO' r -n --json '$W/r/orig.lzo' | head -1 | python3 -I -c 'import json,sys; o=json.load(sys.stdin); assert o[\"blocks_undone\"]==o[\"blocks\"]==1 and o[\"lzo_size\"]>0 and o[\"plr_size\"]>o[\"lzo_size\"] and o[\"ok\"]'"
+check "r refuses what is not a .lzo, a .plr, and an existing output: rc 1" bash -c "
+  [ \$(rc '$PLZO' r '$W/in/text.txt') -eq 1 ] && [ ! -e '$W/in/text.txt.plr' ] &&
+  [ \$(rc '$PLZO' r '$W/r/text.txt.lzo.plr') -eq 1 ] && [ \$(rc '$PLZO' r '$W/r/orig.lzo' -o '$W/r/v.plr') -eq 1 ]"
+check "r on stored blocks only (incompressible): rc 1, says so, nothing written" bash -c "
+  '$PLZO' r '$W/lzo/random.lzo' -o '$W/r/rnd.plr' 2>&1 | grep -q 'stored as it is' && [ ! -e '$W/r/rnd.plr' ]"
+python3 -I -c "
+import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[len(d) // 2] ^= 8; open(sys.argv[2], 'wb').write(d)" "$W/r/v.plr" "$W/r/bad.lzo.plr"
+head -c 3000 "$W/r/v.plr" > "$W/r/cut.lzo.plr"
+check "a damaged .plr: x rc 1, nothing written; t FAILED" bash -c "
+  [ \$(rc '$PLZO' x '$W/r/bad.lzo.plr') -eq 1 ] && [ ! -e '$W/r/bad.lzo' ] && '$PLZO' t '$W/r/bad.lzo.plr' 2>&1 | grep -q FAILED"
+check "  cut short: says where, nothing written" bash -c "
+  '$PLZO' x '$W/r/cut.lzo.plr' 2>&1 | grep -q 'cut short' && [ ! -e '$W/r/cut.lzo' ]"
+check "  --max-output below the .lzo: rc 1 before rebuilding" bash -c "
+  '$PLZO' t --max-output=1K '$W/r/v.plr' 2>&1 | grep -q 'larger than --max-output'"
+if [ "$HAVE_LZOP" = 1 ]; then
+  check "lzop 1.04's own files (-1 -3 -7 -9): r and x give them back" bash -c "
+    for l in 1 3 7 9; do '$LZOP_BIN' -q -\$l -f -o '$W/r/lz\$l.lzo' '$W/in/text.txt' && '$PLZO' r -q -f '$W/r/lz\$l.lzo' &&
+      '$PLZO' x -q -f '$W/r/lz\$l.lzo.plr' -o '$W/r/back\$l.lzo' && cmp -s '$W/r/lz\$l.lzo' '$W/r/back\$l.lzo' || exit 1; done"
+fi
+
 echo "--- usage errors: exit 2, nothing written"
 u() { local what=$1; shift; check "$what" bash -c "[ \$(rc \"\$@\") -eq 2 ]" _ "$@"; }
 u "no arguments" "$PLZO"
 u "unknown command" "$PLZO" l "$W/lzo/one.lzo"
+u "r with a level" "$PLZO" r -9 "$W/lzo/one.lzo"
+u "r with --max-output" "$PLZO" r --max-output=1M "$W/lzo/one.lzo"
 u "unknown option" "$PLZO" a --bogus "$W/in/one"
 u "no input files" "$PLZO" a
 u "-th 0" "$PLZO" a -th 0 "$W/in/one"

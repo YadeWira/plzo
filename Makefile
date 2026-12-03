@@ -81,13 +81,16 @@ test-cli: $(BUILD)/plzo
 	bash tests/cli.sh $(BUILD)/plzo $(CLI_WORK)
 
 # the Windows build, cross-compiled (FPC's win64 units needed), with the
-# x86-64 assembly decoder when MINGW64 (the assembler for its object) is there
+# x86-64 assembly decoder when MINGW64 (the assembler for its object) is there.
+# The .exe is linked inside fpc-win64: FPC also looks for objects beside the
+# program it writes, and build/ holds this machine's (ELF) one
 MINGW64 ?= x86_64-w64-mingw32-gcc
 cli-win64: | $(BUILD)
 	mkdir -p $(BUILD)/fpc-win64
 	if [ -z "$(NOASM)" ] && command -v $(MINGW64) >/dev/null; then \
 	  $(MINGW64) -c asm/plzo_1x_d_x64.S -o $(BUILD)/fpc-win64/plzo_1x_d_x64.o && asm="-dPLZO_ASM -Fo$(BUILD)/fpc-win64"; fi; \
-	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Twin64 -O3 -FU$(BUILD)/fpc-win64 -Fupas -Fipas $$asm -o$(BUILD)/plzo.exe src/plzo_cli.pas
+	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Twin64 -O3 -FU$(BUILD)/fpc-win64 -Fupas -Fipas $$asm -o$(BUILD)/fpc-win64/plzo.exe src/plzo_cli.pas
+	cp $(BUILD)/fpc-win64/plzo.exe $(BUILD)/plzo.exe
 
 .PHONY: cli test-cli cli-win64
 

@@ -16,15 +16,18 @@ family: an LZO compressor, and a recompressor of what is already in LZO.
 ```sh
 plzo a file          # -> file.lzo, the very file lzop -3 writes
 plzo x file.lzo      # -> file, every checksum verified before it takes its name
+plzo r file.lzo      # -> file.lzo.plr: its LZO blocks undone, for an archiver
+plzo x file.lzo.plr  # -> file.lzo, byte for byte, its BLAKE3 verified
 ```
 
 Nothing is written under an output's name unless it verified: `a`
 decompresses what it wrote and compares it with the input, `x` checks every
-checksum of the `.lzo` before the output takes its name, and both write to a
+checksum of the `.lzo` before the output takes its name, `r` rebuilds the
+`.lzo` from its `.plr` and compares it before writing, and all write to a
 temporary that is flushed to the disk and renamed ([doc/CLI.md](doc/CLI.md)).
 
 LZO's formats are LZO's and do not change; a compressor that is byte-exact
-stays byte-exact; plzo's own formats (the 7-Zip coder, the `-sa` codec)
+stays byte-exact; plzo's own formats (`.plr`, the 7-Zip coder, the `-sa` codec)
 are experimental until a 0.9.x ([doc/STABILITY.md](doc/STABILITY.md)).
 
 LZO 2.10 (2017) is GPL-2.0. plzo contains none of its code: every format
@@ -99,6 +102,20 @@ It does not repair a damaged file nor authenticate one: lzop's checksums
 catch accidents, not tampering ([safety and robustness][wSafe]).
 
 ## Against archivers
+
+`plzo r` undoes the LZO blocks of an lzop file that plzo rebuilds byte for
+byte, so that an archiver compresses the data instead of LZO's output
+([doc/FORMAT-PLR.md](doc/FORMAT-PLR.md)). `/usr/share/doc` of a Debian 13
+system as a tar (717 MB), compressed by `lzop -3` (337 MB), then by an
+archiver:
+
+| | `.lzo` | `.plr` | |
+|---|---|---|---|
+| `xz -9` | 247,437,604 B | 215,505,124 B | 12.9 % smaller |
+| `zstd -19` | 280,313,725 B | 234,792,837 B | 16.2 % smaller |
+
+`r` took 3.9 s and `x` 3.2 s on it (`-1` to `-6`); LZO1X-999 files (`-7`
+to `-9`) recompress at about 1.3 MB/s.
 
 In zpaq-std, `-sa` with plzo's `lzop0` codec stores lzop files with their
 LZO blocks undone, modelled by zpaq's context mixing and rebuilt byte for
