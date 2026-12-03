@@ -26,7 +26,7 @@ plzo --version, plzo -V      the build, the compiler, the system
 | `-o PATH` | output name with one input; a directory if it exists or ends in `/` |
 | `--output-dir=DIR` | output directory, and nothing else |
 | `-f`, `--force` | replace an existing output, only with something that verified |
-| `-th N`, `--threads=N` | threads (1..64); by default the processors, up to 8. They go to files, several at once, the largest first; each file's lines still come out in the order of the inputs. A file of `a` also has its check on a thread of its own (below) |
+| `-th N`, `--threads=N` (or `--threads N`) | threads (1..64); by default the processors, up to 8. They go to files, several at once, the largest first; each file's lines still come out in the order of the inputs. A file of `a` also has its check on a thread of its own (below) |
 | `--max-output=SIZE` | `x`, `t`: refuse an original above SIZE (`4G` by default, `K`/`M`/`G`, `0` = no limit). The size is the sum of the blocks' lengths, read from the block headers before anything is decoded |
 | `--keep-corrupt` | `x`: an output that does not verify stays as `NAME.corrupt` (`.corrupt.1`... if taken; `plzo.corrupt` beside it if the name would be too long): what was decoded before the block that failed |
 | `--no-verify` | `a`: do not read the `.lzo` back. The `.lzo` is the same byte for byte; its check costs a second thread, not time (see `--stats`) |

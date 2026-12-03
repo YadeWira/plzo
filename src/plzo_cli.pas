@@ -328,6 +328,9 @@ begin
   i := i + 1;
   while i <= ArgCount do begin
     a := args[i];
+    { values go after = or a space: --threads 4 is --threads=4 }
+    if not onlyFiles and ((a = '--threads') or (a = '--max-output') or (a = '--output-dir') or (a = '--filter')) then
+      a := a + '=' + NextValue;
     if onlyFiles or (a = '') or (a[1] <> '-') or (a = '-') then inputs.Add(a)
     else if a = '--' then onlyFiles := True
     else if a = '--cpu' then CpuSpaced(i + 1)
@@ -358,7 +361,6 @@ begin
       if not TryStrToInt(v, n) or (n < 1) or (n > 16) then UsageError('--filter: a number from 1 to 16, not "' + v + '"');
       filter := n; filterGiven := True; lzoOptGiven := True;
     end
-    else if a = '--filter' then UsageError('--filter needs a stride: --filter=N, N from 1 to 16')
     else if Copy(a, 1, 6) = '--cpu=' then CheckCpu(Copy(a, 7, MaxInt))
     else if a = '-r' then begin
       v := NextValue;

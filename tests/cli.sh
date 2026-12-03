@@ -217,6 +217,7 @@ check "a temporary left by a killed run is named, and --clean-temps deletes it" 
 check "  a young one, or one of a live process, is left alone" bash -c "
   : > '$W/lt/.plzo-tmp-999998-0' && : > '$W/lt/.plzo-tmp-'\$\$'-1' && touch -d '2 hours ago' '$W/lt/.plzo-tmp-'\$\$'-1' &&
   '$PLZO' a -q -f --clean-temps '$W/lt/text.txt' && [ -e '$W/lt/.plzo-tmp-999998-0' ] && [ -e '$W/lt/.plzo-tmp-'\$\$'-1' ]"
+check "--threads 2 and --filter 3 with a space: the same .lzo as with =" bash -c "'$PLZO' a -q --threads 2 --filter 3 '$W/in/text.txt' -o '$W/s/sp.lzo' && '$PLZO' a -q --threads=2 --filter=3 '$W/in/text.txt' -o '$W/s/eq.lzo' && cmp -s '$W/s/sp.lzo' '$W/s/eq.lzo'"
 check "--no-sync: the same .lzo" bash -c "'$PLZO' a -q --no-sync '$W/in/text.txt' -o '$W/s/ns.lzo' && cmp -s '$W/s/ns.lzo' '$W/lzo/text.txt.lzo'"
 check "PLZO_SYNC_INLINE=1 (no committer): the same .lzo files" bash -c "
   PLZO_SYNC_INLINE=1 '$PLZO' a -q '$W'/in/* -o '$W/inl/' && for f in '$W'/lzo/*; do cmp -s \"\$f\" '$W/inl/'\$(basename \"\$f\") || exit 1; done"
@@ -231,6 +232,8 @@ u "-th 0" "$PLZO" a -th 0 "$W/in/one"
 u "-th 65" "$PLZO" a -th 65 "$W/in/one"
 u "-th4 glued" "$PLZO" a -th4 "$W/in/one"
 u "--threads=x" "$PLZO" a --threads=x "$W/in/one"
+u "--threads x (a space)" "$PLZO" a --threads x "$W/in/one"
+u "--threads without a value" "$PLZO" a "$W/in/one" --threads
 u "-th without a value" "$PLZO" a "$W/in/one" -th
 u "--max-output=abc" "$PLZO" x --max-output=abc "$W/lzo/one.lzo"
 u "--max-output for a" "$PLZO" a --max-output=1M "$W/in/one"
