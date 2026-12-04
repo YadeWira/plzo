@@ -4,6 +4,7 @@
   pjacli.pas (MIT, same author), stripped of JPEG.
 
     plzo a [options] FILE...     compress:  notes.txt -> notes.txt.lzo (lzop's format)
+    plzo pc [options] FILE...    precompress: x.lzo -> x.lzo.plc (its .plr, compressed by lz6)
     plzo x [options] FILE...     extract:   notes.txt.lzo -> notes.txt
     plzo list FILE...            what each .lzo holds
     plzo t FILE...               test each .lzo: extract and verify, write nothing
@@ -27,14 +28,14 @@ uses
   {$ifdef UNIX} cthreads, BaseUnix, {$endif}
   {$ifdef MSWINDOWS} Windows, {$endif}
   SysUtils, Classes, plzo, plzofs, plzothread, plzostage, plzoinfo, plzosysinfo, plzotool, plzoreport,
-  plzobench, plzoselftest, plzoconsole, plzo1x, plzoplr;
+  plzobench, plzoselftest, plzoconsole, plzo1x, plzoplr, plzoplc, plzolz6;
 
 const
   { x refuses an original declared above this by default (--max-output) }
   DEFAULT_MAX_OUTPUT = QWord(4) shl 30;
 
 type
-  TCommand = (cmNone, cmCompress, cmRecompress, cmExtract, cmList, cmTest, cmInfo, cmReport, cmBench, cmSelftest);
+  TCommand = (cmNone, cmCompress, cmRecompress, cmPrecompress, cmExtract, cmList, cmTest, cmInfo, cmReport, cmBench, cmSelftest);
 
 var
   command: TCommand;
@@ -48,6 +49,7 @@ var
   runsGiven, thGiven, maxGiven, lzoOptGiven, estimate: Boolean;
   { a's options: -1..-9, --crc32, --filter }
   level: Integer;
+  pcLevel: Integer;          { pc: lz6's level }
   crc32, filterGiven: Boolean;
   filter: Integer;
   bugs: Integer;
@@ -195,9 +197,12 @@ begin
   Writeln('usage: plzo a [options] FILE...    compress FILE to FILE.lzo (as lzop writes it)');
   Writeln('       plzo r [options] FILE...    recompress: x.lzo -> x.lzo.plr, its LZO blocks undone');
   Writeln('                                   (rebuilt byte for byte by x; for an archiver to compress)');
-  Writeln('       plzo x [options] FILE...    extract: x.lzo -> x, x.tzo -> x.tar, x.lzo.plr -> x.lzo');
-  Writeln('       plzo list FILE...           show what each .lzo or .plr holds');
-  Writeln('       plzo t FILE...              test each .lzo or .plr: extract and verify, write nothing');
+  Writeln('       plzo pc [options] FILE...   precompress: x.lzo -> x.lzo.plc, its .plr compressed by lz6');
+  Writeln('                                   (rebuilt byte for byte by x)');
+  Writeln('       plzo x [options] FILE...    extract: x.lzo -> x, x.tzo -> x.tar, x.lzo.plr and');
+  Writeln('                                   x.lzo.plc -> x.lzo');
+  Writeln('       plzo list FILE...           show what each .lzo, .plr or .plc holds');
+  Writeln('       plzo t FILE...              test each .lzo, .plr or .plc: extract and verify, write nothing');
   Writeln('       plzo info FILE...           the structure of each file, and what plzo does with it');
   Writeln('       plzo report [FILE] [-o REPORT.txt] [--with-file]');
   Writeln('                                   a bug report (none of the file''s contents) and a link');
@@ -209,6 +214,7 @@ begin
   Writeln;
   Writeln('  -1 .. -9             a: the level, as lzop: -1 LZO1X-1(15), -2..-6 LZO1X-1,');
   Writeln('                       -7..-9 LZO1X-999 (default -3); --fast = -1, --best = -9');
+  Writeln('  -1 .. -13            pc: lz6''s level (default -', PLC_LEVEL_DEFAULT, '; from -7 on, ~500 MB of memory)');
   Writeln('  --crc32              a: CRC-32 checksums instead of Adler-32 (as lzop --crc32)');
   Writeln('  --filter=N           a: byte delta filter of stride N (1..16), as lzop');
   Writeln('  -o PATH              output name (one input), or directory (ends in / or exists)');
@@ -217,15 +223,15 @@ begin
   Writeln('  -th N, --threads=N   threads (default: the processors, up to 8): several files at once');
   Writeln('  --max-output=SIZE    x, t: refuse an original above SIZE (4G; K/M/G; 0 = no limit)');
   Writeln('  --keep-corrupt       x: keep output that does not verify as NAME.corrupt');
-  Writeln('  --no-verify          a, r: do not read the output back to check it before writing');
+  Writeln('  --no-verify          a, r, pc: do not read the output back to check it before writing');
   Writeln('  --no-sync            do not wait for each output to reach the disk: faster,');
   Writeln('                       but a power cut may leave it empty');
   Writeln('  --clean-temps        delete the temporaries an interrupted run left where');
   Writeln('                       this one writes (only plzo''s, old, of no live process)');
   Writeln('  -n, --dry-run        do everything but write');
   Writeln('  -q, --quiet          only errors');
-  Writeln('  --stats              a, r, x, t: where each file''s time went');
-  Writeln('  --json               a, r, x, t, info, list: a JSON object per file, then a summary');
+  Writeln('  --stats              a, r, pc, x, t: where each file''s time went');
+  Writeln('  --json               a, r, pc, x, t, info, list: a JSON object per file, then a summary');
   Writeln('  -r N                 bench: runs of each, the best counts (default 3)');
   if LZO1X_ASM = '' then
     Writeln('  --cpu=PATH           the decoder''s path: plain (the only one of this build)')
@@ -309,7 +315,7 @@ begin
   noVerify := False; cleanTemps := False; estimate := False;
   stats := False; jsonOut := False; withFile := False; methods := False; runs := 3; runsGiven := False;
   thGiven := False; maxGiven := False; lzoOptGiven := False;
-  level := 3; crc32 := False; filterGiven := False; filter := 0;
+  level := 3; pcLevel := PLC_LEVEL_DEFAULT; crc32 := False; filterGiven := False; filter := 0;
   threads := DefaultThreads;
   maxOutput := DEFAULT_MAX_OUTPUT;
   ReadArgs;
@@ -333,6 +339,7 @@ begin
   end;
   if a = 'a' then command := cmCompress
   else if a = 'r' then command := cmRecompress
+  else if a = 'pc' then command := cmPrecompress
   else if a = 'x' then command := cmExtract
   else if a = 'list' then command := cmList
   else if a = 't' then command := cmTest
@@ -340,7 +347,7 @@ begin
   else if a = 'report' then command := cmReport
   else if a = 'bench' then command := cmBench
   else if a = 'selftest' then command := cmSelftest
-  else UsageError('unknown command "' + a + '": a, r, x, list, t, info, report, bench or selftest');
+  else UsageError('unknown command "' + a + '": a, r, pc, x, list, t, info, report, bench or selftest');
   onlyFiles := False;
   i := i + 1;
   while i <= ArgCount do begin
@@ -369,6 +376,12 @@ begin
     else if a = '--with-file' then withFile := True
     else if a = '--methods' then methods := True
     else if a = '--estimate' then estimate := True
+    else if (command = cmPrecompress) and (Length(a) in [2, 3]) and (a[2] in ['0'..'9']) and
+            TryStrToInt(Copy(a, 2, 2), n) then begin
+      if (n < LZ6_LEVEL_MIN) or (n > LZ6_LEVEL_MAX) then
+        UsageError('pc: a level from -' + IntToStr(LZ6_LEVEL_MIN) + ' to -' + IntToStr(LZ6_LEVEL_MAX) + ', not "' + a + '"');
+      pcLevel := n;
+    end
     else if (Length(a) = 2) and (a[2] in ['1'..'9']) then begin level := Ord(a[2]) - Ord('0'); lzoOptGiven := True; end
     else if a = '--fast' then begin level := 1; lzoOptGiven := True; end
     else if a = '--best' then begin level := 9; lzoOptGiven := True; end
@@ -404,10 +417,11 @@ begin
   if (outArg <> '') and (outDir <> '') then UsageError('-o and --output-dir together');
   if (command in [cmList, cmTest, cmInfo, cmBench, cmSelftest]) and ((outArg <> '') or (outDir <> '')) then
     UsageError(args[CommandIndex] + ' writes nothing');
-  if noVerify and not (command in [cmCompress, cmRecompress]) then UsageError('--no-verify is for a and r');
-  if stats and not (command in [cmCompress, cmRecompress, cmExtract, cmTest]) then UsageError('--stats is for a, r, x and t');
-  if jsonOut and not (command in [cmCompress, cmRecompress, cmExtract, cmTest, cmInfo, cmList]) then
-    UsageError('--json is for a, r, x, t, info and list');
+  if noVerify and not (command in [cmCompress, cmRecompress, cmPrecompress]) then UsageError('--no-verify is for a, r and pc');
+  if stats and not (command in [cmCompress, cmRecompress, cmPrecompress, cmExtract, cmTest]) then
+    UsageError('--stats is for a, r, pc, x and t');
+  if jsonOut and not (command in [cmCompress, cmRecompress, cmPrecompress, cmExtract, cmTest, cmInfo, cmList]) then
+    UsageError('--json is for a, r, pc, x, t, info and list');
   if withFile and (command <> cmReport) then UsageError('--with-file is for report');
   if withFile and (inputs.Count = 0) then UsageError('--with-file copies the FILE of the report: give one');
   if estimate and (command <> cmInfo) then UsageError('--estimate is for info');
@@ -419,11 +433,15 @@ begin
   if maxGiven and not (command in [cmExtract, cmTest, cmInfo, cmReport]) then
     UsageError('--max-output is for x and t (and info and report, which do as x)');
   if (command in [cmList, cmTest, cmInfo, cmReport, cmBench, cmSelftest]) and (force or dryRun or keepCorrupt) then
-    UsageError('-f, -n and --keep-corrupt are for a, r and x');
+    UsageError('-f, -n and --keep-corrupt are for a, r, pc and x');
   if keepCorrupt and (command <> cmExtract) then UsageError('--keep-corrupt is for x');
   if (cleanTemps or not SyncToDisk) and (command in [cmList, cmTest, cmInfo, cmSelftest]) then
     UsageError(args[CommandIndex] + ' writes nothing');
-  if cleanTemps and not (command in [cmCompress, cmRecompress, cmExtract]) then UsageError('--clean-temps is for a, r and x');
+  if cleanTemps and not (command in [cmCompress, cmRecompress, cmPrecompress, cmExtract]) then
+    UsageError('--clean-temps is for a, r, pc and x');
+  { pc holds lz6's block (64 MiB) and, from -7 on, its match finder: a few
+    files at once, not eight }
+  if (command = cmPrecompress) and not thGiven and (threads > 2) then threads := 2;
   if (command = cmReport) and (outDir <> '') then UsageError('report: -o names the report');
   if (command = cmReport) and (inputs.Count > 1) then UsageError('report takes one file');
   if (command = cmSelftest) and (inputs.Count > 0) then UsageError('selftest takes no files: its data is generated');
@@ -629,7 +647,7 @@ end;
   output on a thread of its own, while the worker goes on; the job's line
   comes out once its write is done, in the same order ---------- }
 type
-  TDoneKind = (dkCompress, dkRecompress, dkExtract);
+  TDoneKind = (dkCompress, dkRecompress, dkPrecompress, dkExtract);
   TPending = record
     k: Integer;
     kind: TDoneKind;
@@ -672,13 +690,20 @@ begin
 end;
 
 { note: "N of M blocks undone" }
-procedure RecompressDone(const f, path: string; lzoLen, plrLen: Int64; const note: string);
+procedure RecompressDone(const f, path: string; lzoLen, plrLen: Int64; const note: string; plc: Boolean = False);
+var pct: string;
 begin
   CurJob^.outBytes := plrLen;
   JobNode.Str('output', path);
   JobNode.Num('lzo_size', lzoLen);
-  JobNode.Num('plr_size', plrLen);
-  if not quiet then Say(f + ' -> ' + path + '  ' + Human(lzoLen) + ' -> ' + Human(plrLen) + ', ' + note);
+  if plc then begin
+    JobNode.Num('plc_size', plrLen);
+    JobNode.Num('level', pcLevel);
+    if lzoLen > 0 then JobNode.Fixed('ratio_percent', 100 * plrLen / lzoLen);
+  end else JobNode.Num('plr_size', plrLen);
+  pct := '';
+  if plc and (lzoLen > 0) then pct := Format('  %s%%', [DotNumber(100 * plrLen / lzoLen, 2)]);
+  if not quiet then Say(f + ' -> ' + path + '  ' + Human(lzoLen) + ' -> ' + Human(plrLen) + pct + ', ' + note);
 end;
 
 procedure ExtractDone(const f, path: string; origLen, lzoLen: Int64);
@@ -739,6 +764,7 @@ begin
         case p.kind of
           dkCompress: CompressDone(p.f, path, p.origLen, p.lzoLen);
           dkRecompress: RecompressDone(p.f, path, p.origLen, p.lzoLen, p.note);
+          dkPrecompress: RecompressDone(p.f, path, p.origLen, p.lzoLen, p.note, True);
           dkExtract: ExtractDone(p.f, path, p.origLen, p.lzoLen);
         end;
     except
@@ -870,15 +896,22 @@ end;
 
 { r: x.lzo -> x.lzo.plr, its LZO blocks undone where plzo rebuilds them
   byte for byte; checked by rebuilding the .lzo from the .plr beside it }
-procedure RecompressOne(const f: string);
+procedure RecompressOne(const f: string; plc: Boolean);
 var inS, again: TFileStream; o: TOutFile; r: TRecompressResult; path, note: string; outS: TStream;
 begin
   if not OpenInput(f, inS) then Exit;
   again := nil; o := nil;
   try
     if IsPlr(inS) then begin Fail(f + ': already a .plr file'); Exit; end;
-    if not IsLzop(inS) then begin Fail(f + ': not a .lzo file (r takes lzop''s files)'); Exit; end;
-    path := OutputPath(f, ExtractFileName(f) + '.plr');
+    if IsPlc(inS) then begin Fail(f + ': already a .plc file'); Exit; end;
+    if not IsLzop(inS) then begin
+      if plc then Fail(f + ': not a .lzo file (pc takes lzop''s files)')
+      else Fail(f + ': not a .lzo file (r takes lzop''s files)');
+      Exit;
+    end;
+    if plc and not Lz6Built then begin Fail(f + ': pc: lz6 is not in this build (built with NOLZ6=1)'); Exit; end;
+    if plc then path := OutputPath(f, ExtractFileName(f) + '.plc')
+    else path := OutputPath(f, ExtractFileName(f) + '.plr');
     if not SaveCheck(path) then Exit;
     if not noVerify then again := TFileStream.Create(f, fmOpenRead or fmShareDenyNone);
     outS := nil;
@@ -887,7 +920,8 @@ begin
       if o = nil then Exit;
       outS := o.Stream;
     end;
-    r := PlrRecompressV(inS, again, outS);
+    if plc then r := PlcRecompressV(inS, again, outS, pcLevel)
+    else r := PlrRecompressV(inS, again, outS);
     CurJob^.inBytes := r.inSize;
     if again <> nil then statVerify := r.verifySeconds;
     statBlocks := r.blocks;
@@ -900,12 +934,13 @@ begin
       Exit;
     end;
     note := IntToStr(r.rebuilt) + ' of ' + IntToStr(r.blocks) + ' block(s) undone';
-    if dryRun then RecompressDone(f, path, r.inSize, r.outSize, note)
+    if dryRun then RecompressDone(f, path, r.inSize, r.outSize, note, plc)
     else if asyncCommit then begin
-      Defer(dkRecompress, f, o, r.inSize, r.outSize, -1, -1, note);
+      if plc then Defer(dkPrecompress, f, o, r.inSize, r.outSize, -1, -1, note)
+      else Defer(dkRecompress, f, o, r.inSize, r.outSize, -1, -1, note);
       o := nil;
     end else begin
-      if SaveCommit(o, -1, -1) then RecompressDone(f, path, r.inSize, r.outSize, note);
+      if SaveCommit(o, -1, -1) then RecompressDone(f, path, r.inSize, r.outSize, note, plc);
       o := nil;
     end;
   finally
@@ -921,18 +956,21 @@ function PlrExtractName(const f: string): string;
 var base: string;
 begin
   base := ExtractFileName(f);
-  if (LowerCase(ExtractFileExt(base)) = '.plr') and (Length(base) > 4) then Result := Copy(base, 1, Length(base) - 4)
+  if ((LowerCase(ExtractFileExt(base)) = '.plr') or (LowerCase(ExtractFileExt(base)) = '.plc')) and (Length(base) > 4) then Result := Copy(base, 1, Length(base) - 4)
   else Result := '';
 end;
 
 { a .plr's structure, walked without recompressing (cheap), before
   anything is rebuilt: the original's size it gives is what --max-output
   is checked against. err: why it does not hold }
-function PlrCheckFirst(s: TStream; out orig: QWord; out err: string): Boolean;
-var st: TPlrStats; at: Int64;
+function PlrCheckFirst(s: TStream; plc: Boolean; out orig: QWord; out err: string): Boolean;
+var st: TPlrStats; at: Int64; info: TPlcInfo;
 begin
-  Result := PlrScan(s, st, err, at) = PLR_OK;
-  if not Result and (at >= 0) then err := err + ' (at byte ' + IntToStr(at) + ')';
+  if plc then Result := PlcScan(s, st, info, err) = PLR_OK
+  else begin
+    Result := PlrScan(s, st, err, at) = PLR_OK;
+    if not Result and (at >= 0) then err := err + ' (at byte ' + IntToStr(at) + ')';
+  end;
   orig := st.origSize;
   statBlocks := st.rebuilt;
   s.Position := 0;
@@ -940,7 +978,7 @@ end;
 
 { x on a .plr: the .lzo rebuilt, its size and BLAKE3 checked before it
   takes its name }
-procedure ExtractPlrOne(const f: string; inS: TFileStream);
+procedure ExtractPlrOne(const f: string; inS: TFileStream; plc: Boolean);
 var name, path, err: string; kept: RawByteString; o: TOutFile; rc: Integer; written, orig, cap: QWord; fr: TFsResult;
     whole: Boolean;
 begin
@@ -948,7 +986,7 @@ begin
   try
     { a structure that does not hold goes no further, unless what it gives
       is to be kept }
-    whole := PlrCheckFirst(inS, orig, err);
+    whole := PlrCheckFirst(inS, plc, orig, err);
     if not whole and not keepCorrupt then begin Fail(f + ': ' + err); Exit; end;
     if whole then cap := orig else cap := maxOutput;
     if whole and (orig > maxOutput) then begin
@@ -956,12 +994,13 @@ begin
     end;
     name := PlrExtractName(f);
     if (name = '') and not OutputIsName then begin
-      Fail(f + ': no .plr suffix to take the output''s name from: give -o NAME'); Exit;
+      Fail(f + ': no .plr or .plc suffix to take the output''s name from: give -o NAME'); Exit;
     end;
     path := OutputPath(f, name);
     if not SaveCheck(path) then Exit;
     if dryRun then begin
-      rc := PlrExtract(inS, nil, cap, written, err);
+      if plc then rc := PlcExtract(inS, nil, cap, written, err)
+      else rc := PlrExtract(inS, nil, cap, written, err);
       CurJob^.inBytes := inS.Size;
       if rc <> PLR_OK then begin Fail(f + ': does not verify (' + err + ')'); Exit; end;
       ExtractDone(f, path, written, inS.Size);
@@ -969,7 +1008,8 @@ begin
     end;
     o := SaveBegin(path);
     if o = nil then Exit;
-    rc := PlrExtract(inS, o.Stream, cap, written, err);
+    if plc then rc := PlcExtract(inS, o.Stream, cap, written, err)
+    else rc := PlrExtract(inS, o.Stream, cap, written, err);
     CurJob^.inBytes := inS.Size;
     if rc <> PLR_OK then begin
       if rc = PLR_E_WRITE then begin Fail(path + ': ' + err); Exit; end;
@@ -997,18 +1037,19 @@ begin
   if not CurJob^.deferred then StatsOf;
 end;
 
-procedure TestPlrOne(const f: string; inS: TFileStream);
+procedure TestPlrOne(const f: string; inS: TFileStream; plc: Boolean);
 var rc: Integer; written, orig: QWord; err: string;
 begin
   try
-    if not PlrCheckFirst(inS, orig, err) then begin Fail(f + ': FAILED: ' + err); Exit; end;
+    if not PlrCheckFirst(inS, plc, orig, err) then begin Fail(f + ': FAILED: ' + err); Exit; end;
     if orig > maxOutput then begin Fail(f + ': FAILED: the original is larger than --max-output'); Exit; end;
-    rc := PlrExtract(inS, nil, orig, written, err);
+    if plc then rc := PlcExtract(inS, nil, orig, written, err)
+    else rc := PlrExtract(inS, nil, orig, written, err);
     CurJob^.inBytes := inS.Size;
     if rc <> PLR_OK then begin Fail(f + ': FAILED: ' + err); Exit; end;
     CurJob^.outBytes := written;
     JobNode.Num('original_size', written);
-    JobNode.Num('plr_size', inS.Size);
+    if plc then JobNode.Num('plc_size', inS.Size) else JobNode.Num('plr_size', inS.Size);
     JobNode.Str('checksums', 'blake3');
     if not quiet then Say(f + ': OK  ' + Human(written) + ' (the .lzo), BLAKE3 verified');
   finally
@@ -1017,17 +1058,26 @@ begin
   StatsOf;
 end;
 
-procedure ListPlrOne(const f: string; inS: TFileStream);
-var st: TPlrStats; sc: TLzopScan; rc: Integer; err, what: string; at: Int64;
+procedure ListPlrOne(const f: string; inS: TFileStream; plc: Boolean);
+var st: TPlrStats; sc: TLzopScan; rc: Integer; err, what, kind: string; at: Int64; info: TPlcInfo;
 begin
   try
-    rc := PlrScan(inS, st, err, at);
+    at := -1;
+    if plc then rc := PlcScan(inS, st, info, err) else rc := PlrScan(inS, st, err, at);
     if rc <> PLR_OK then begin
       if at >= 0 then err := err + ' (at byte ' + IntToStr(at) + ')';
       Fail(f + ': ' + err); Exit;
     end;
     JobNode.Num('original_size', st.origSize);
-    JobNode.Num('plr_size', inS.Size);
+    if plc then begin
+      JobNode.Num('plc_size', inS.Size);
+      JobNode.Num('plr_size', info.plrSize);
+      JobNode.Num('lz6_level', info.level);
+      kind := ', .plc ' + IntToStr(inS.Size) + ' B (lz6 -' + IntToStr(info.level) + ')';
+    end else begin
+      JobNode.Num('plr_size', inS.Size);
+      kind := ', .plr ' + IntToStr(inS.Size) + ' B';
+    end;
     if st.origSize > 0 then JobNode.Fixed('ratio_percent', 100 * inS.Size / st.origSize);
     JobNode.Num('members', st.members);
     JobNode.Num('blocks_undone', st.rebuilt);
@@ -1039,7 +1089,7 @@ begin
       JobNode.Num('level', sc.header.level);
       what := '  lzop ' + MethodName(sc.header.method) + ' ' + LevelOption(sc.header.method, sc.header.level);
     end;
-    Say(f + '  .lzo ' + IntToStr(st.origSize) + ' B, .plr ' + IntToStr(inS.Size) + ' B' + what + ', ' +
+    Say(f + '  .lzo ' + IntToStr(st.origSize) + ' B' + kind + what + ', ' +
         IntToStr(st.rebuilt) + ' block(s) undone, ' + IntToStr(st.rawSize) + ' B kept as they are');
   finally
     inS.Free;
@@ -1070,19 +1120,20 @@ begin
 end;
 
 procedure ExtractOne(const f: string);
-var isPlrIn: Boolean; inS: TFileStream; sc: TLzopScan; name, path, err: string; kept: RawByteString; o: TOutFile; rc: Integer;
+var isPlrIn, isPlcIn: Boolean; inS: TFileStream; sc: TLzopScan; name, path, err: string; kept: RawByteString; o: TOutFile; rc: Integer;
     written, cap: QWord; warn: LongWord; mt: Int64; md: LongInt; fr: TFsResult;
 begin
   if not OpenInput(f, inS) then Exit;
   try
-    isPlrIn := IsPlr(inS);
+    isPlcIn := IsPlc(inS);
+    isPlrIn := IsPlr(inS) or isPlcIn;
   except
     inS.Free; raise;
   end;
-  if isPlrIn then begin ExtractPlrOne(f, inS); Exit; end;
+  if isPlrIn then begin ExtractPlrOne(f, inS, isPlcIn); Exit; end;
   o := nil;
   try
-    if not IsLzop(inS) then begin Fail(f + ': not a .lzo or .plr file'); Exit; end;
+    if not IsLzop(inS) then begin Fail(f + ': not a .lzo, .plr or .plc file'); Exit; end;
     LzopScan(inS, sc);
     statBlocks := sc.blocks;
     { a structure that does not hold goes no further, unless what it gives
@@ -1148,17 +1199,18 @@ begin
 end;
 
 procedure TestOne(const f: string);
-var isPlrIn: Boolean; inS: TFileStream; sc: TLzopScan; rc: Integer; written: QWord; warn: LongWord; err, what: string;
+var isPlrIn, isPlcIn: Boolean; inS: TFileStream; sc: TLzopScan; rc: Integer; written: QWord; warn: LongWord; err, what: string;
 begin
   if not OpenInput(f, inS) then Exit;
   try
-    isPlrIn := IsPlr(inS);
+    isPlcIn := IsPlc(inS);
+    isPlrIn := IsPlr(inS) or isPlcIn;
   except
     inS.Free; raise;
   end;
-  if isPlrIn then begin TestPlrOne(f, inS); Exit; end;
+  if isPlrIn then begin TestPlrOne(f, inS, isPlcIn); Exit; end;
   try
-    if not IsLzop(inS) then begin Fail(f + ': FAILED: not a .lzo or .plr file'); Exit; end;
+    if not IsLzop(inS) then begin Fail(f + ': FAILED: not a .lzo, .plr or .plc file'); Exit; end;
     LzopScan(inS, sc);
     statBlocks := sc.blocks;
     if sc.err <> LZOP_OK then begin
@@ -1218,17 +1270,18 @@ begin
 end;
 
 procedure ListOne(const f: string);
-var isPlrIn: Boolean; inS: TFileStream; sc: TLzopScan; name: string;
+var isPlrIn, isPlcIn: Boolean; inS: TFileStream; sc: TLzopScan; name: string;
 begin
   if not OpenInput(f, inS) then Exit;
   try
-    isPlrIn := IsPlr(inS);
+    isPlcIn := IsPlc(inS);
+    isPlrIn := IsPlr(inS) or isPlcIn;
   except
     inS.Free; raise;
   end;
-  if isPlrIn then begin ListPlrOne(f, inS); Exit; end;
+  if isPlrIn then begin ListPlrOne(f, inS, isPlcIn); Exit; end;
   try
-    if not IsLzop(inS) then begin Fail(f + ': not a .lzo or .plr file'); Exit; end;
+    if not IsLzop(inS) then begin Fail(f + ': not a .lzo, .plr or .plc file'); Exit; end;
     LzopScan(inS, sc);
     if sc.err <> LZOP_OK then begin
       Fail(f + ': ' + PlzoLzopStrError(sc.err) + ' (at byte ' + IntToStr(sc.errAt) + ')'); Exit;
@@ -1289,7 +1342,8 @@ begin
     if not jobs[k].failed then
     case command of
       cmCompress: CompressOne(jobs[k].name);
-      cmRecompress: RecompressOne(jobs[k].name);
+      cmRecompress: RecompressOne(jobs[k].name, False);
+      cmPrecompress: RecompressOne(jobs[k].name, True);
       cmExtract: ExtractOne(jobs[k].name);
       cmList: ListOne(jobs[k].name);
       cmTest: TestOne(jobs[k].name);
@@ -1478,7 +1532,7 @@ begin
       o.Free;
     end;
   end else if stats then begin
-    if command in [cmCompress, cmRecompress] then orig := sumIn else orig := sumOut;
+    if command in [cmCompress, cmRecompress, cmPrecompress] then orig := sumIn else orig := sumOut;
     Write('plzo: ', Length(jobs), ' file(s), ', Human(sumIn), ' -> ', Human(sumOut), ', ',
           DotNumber(wall * 1000, 2), ' ms, ', threads, ' thread(s)');
     if wall > 0 then Write(', ', DotNumber(orig / (1024 * 1024) / wall, 2), ' MB/s');
@@ -1516,10 +1570,11 @@ begin
   end;
   { a's outputs follow from the names alone: claimed here, in the order of
     the inputs, so that it is always the later one that fails }
-  if command in [cmCompress, cmRecompress] then
+  if command in [cmCompress, cmRecompress, cmPrecompress] then
     for i := 0 to High(jobs) do if FileExists(jobs[i].name) then begin
       CurJob := @jobs[i];
       if command = cmCompress then path := OutputPath(jobs[i].name, ExtractFileName(jobs[i].name) + '.lzo')
+      else if command = cmPrecompress then path := OutputPath(jobs[i].name, ExtractFileName(jobs[i].name) + '.plc')
       else path := OutputPath(jobs[i].name, ExtractFileName(jobs[i].name) + '.plr');
       Claim(path);
     end;
@@ -1529,7 +1584,7 @@ begin
   ScheduleJobs(workers);
   InitCriticalSection(printLock);
   InitCriticalSection(jobLock);
-  if (command in [cmCompress, cmRecompress, cmExtract]) and SyncToDisk and not dryRun and not stats and
+  if (command in [cmCompress, cmRecompress, cmPrecompress, cmExtract]) and SyncToDisk and not dryRun and not stats and
      (GetEnvironmentVariable('PLZO_SYNC_INLINE') = '') then StartCommitter;
   pool := nil;
   SetLength(pool, workers - 1);

@@ -10,7 +10,7 @@ unit plzosysinfo;
 
 interface
 
-uses SysUtils, plzoinfo, plzo1x;
+uses SysUtils, plzoinfo, plzo1x, plzolz6;
 
 const
   PLZO_VERSION = '0.2.0';
@@ -219,7 +219,8 @@ begin
   n.Str('commit', BuildCommit);
   n.Str('built', BuildDate);
   n.Str('fpc', FpcVersion);
-  n.Str('c_compiler', 'none (Pascal only)');
+  if Lz6Built then n.Str('c_compiler', 'lz6 ' + LZ6_VENDORED + ' only (vendor/lz6, for pc)')
+  else n.Str('c_compiler', 'none (Pascal only)');
   n.Str('target', TargetName);
   n.Str('system', SystemName);
   n.Str('cpu', CpuName);
@@ -228,6 +229,8 @@ begin
   n.Str('cpu_paths_supported', CpuPathsSupported);
   if LZO1X_ASM = '' then n.Str('asm_decoder', 'none')
   else n.Str('asm_decoder', 'LZO1X, ' + LZO1X_ASM);
+  if Lz6Built then n.Str('lz6', LZ6_VENDORED + ' (pc, levels ' + IntToStr(LZ6_LEVEL_MIN) + ' .. ' + IntToStr(LZ6_LEVEL_MAX) + ')')
+  else n.Str('lz6', 'none (built with NOLZ6=1: no pc)');
   n.Num('processors', CpuCount);
   n.Num('default_threads', DefaultThreads);
 end;

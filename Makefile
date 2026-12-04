@@ -70,10 +70,24 @@ PLZO_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 CLI_UNITS := $(wildcard pas/*.pas pas/*.inc)
 # the assembly LZO1X decoder of this machine goes in too (PLZO_ASM; NOASM=1: not)
 CLI_ASM := $(if $(ASMOBJ),-dPLZO_ASM -Fo$(BUILD))
+# pc's lz6 (vendor/lz6, C, MIT): its objects go in too (PLZO_LZ6; NOLZ6=1: not,
+# and pc says so)
+LZ6DIR  := vendor/lz6/lib
+LZ6SRC  := $(LZ6DIR)/lz6.c $(LZ6DIR)/lz6hc.c $(LZ6DIR)/lz6frame.c $(LZ6DIR)/xxhash.c \
+           $(LZ6DIR)/entropy/lz6seq.c $(LZ6DIR)/entropy/lz6fse.c $(LZ6DIR)/entropy/lz6huf.c
+LZ6OBJ  := $(if $(NOLZ6),,$(patsubst %.c,$(BUILD)/lz6/%.o,$(notdir $(LZ6SRC))))
+LZ6FLAGS := -O2 -DXXH_NAMESPACE=LZ6_ -I$(LZ6DIR) -I$(LZ6DIR)/entropy
+$(BUILD)/lz6/%.o: $(LZ6DIR)/%.c $(wildcard $(LZ6DIR)/*.h $(LZ6DIR)/entropy/*.h)
+	mkdir -p $(BUILD)/lz6
+	$(CC) $(LZ6FLAGS) $(LZ6CFLAGS) -c $< -o $@
+$(BUILD)/lz6/%.o: $(LZ6DIR)/entropy/%.c $(wildcard $(LZ6DIR)/*.h $(LZ6DIR)/entropy/*.h)
+	mkdir -p $(BUILD)/lz6
+	$(CC) $(LZ6FLAGS) $(LZ6CFLAGS) -c $< -o $@
+CLI_LZ6 := $(if $(LZ6OBJ),-dPLZO_LZ6 -Fo$(BUILD)/lz6)
 cli: $(BUILD)/plzo
-$(BUILD)/plzo: src/plzo_cli.pas $(CLI_UNITS) $(ASMOBJ) | $(BUILD)
+$(BUILD)/plzo: src/plzo_cli.pas $(CLI_UNITS) $(ASMOBJ) $(LZ6OBJ) | $(BUILD)
 	mkdir -p $(BUILD)/fpc
-	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -O3 -FU$(BUILD)/fpc -Fupas -Fipas $(CLI_ASM) -o$(BUILD)/plzo src/plzo_cli.pas
+	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -O3 -FU$(BUILD)/fpc -Fupas -Fipas $(CLI_ASM) $(CLI_LZ6) -o$(BUILD)/plzo src/plzo_cli.pas
 
 # the command from the outside (tests/cli.sh); CLI_WORK: its work directory
 CLI_WORK ?= $(BUILD)/cli-test
@@ -81,7 +95,7 @@ test-cli: $(BUILD)/plzo
 	bash tests/cli.sh $(BUILD)/plzo $(CLI_WORK)
 
 # the Windows build, cross-compiled (FPC's win64 units needed), with the
-# x86-64 assembly decoder when MINGW64 (the assembler for its object) is there.
+# x86-64 assembly decoder and lz6 (pc) when MINGW64 (their compiler) is there.
 # The .exe is linked inside fpc-win64: FPC also looks for objects beside the
 # program it writes, and build/ holds this machine's (ELF) one
 MINGW64 ?= x86_64-w64-mingw32-gcc
@@ -89,7 +103,11 @@ cli-win64: | $(BUILD)
 	mkdir -p $(BUILD)/fpc-win64
 	if [ -z "$(NOASM)" ] && command -v $(MINGW64) >/dev/null; then \
 	  $(MINGW64) -c asm/plzo_1x_d_x64.S -o $(BUILD)/fpc-win64/plzo_1x_d_x64.o && asm="-dPLZO_ASM -Fo$(BUILD)/fpc-win64"; fi; \
-	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Twin64 -O3 -FU$(BUILD)/fpc-win64 -Fupas -Fipas $$asm -o$(BUILD)/fpc-win64/plzo.exe src/plzo_cli.pas
+	lz6=""; if [ -z "$(NOLZ6)" ] && command -v $(MINGW64) >/dev/null; then \
+	  mkdir -p $(BUILD)/fpc-win64/lz6 && for f in $(LZ6SRC); do \
+	    $(MINGW64) $(LZ6FLAGS) -DLZ6SEQ_NO_DYNAMIC_BMI2 -c $$f -o $(BUILD)/fpc-win64/lz6/$$(basename $$f .c).o || exit 1; \
+	  done && lz6="-dPLZO_LZ6 -Fo$(BUILD)/fpc-win64/lz6"; fi; \
+	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Twin64 -O3 -FU$(BUILD)/fpc-win64 -Fupas -Fipas $$asm $$lz6 -o$(BUILD)/fpc-win64/plzo.exe src/plzo_cli.pas
 	cp $(BUILD)/fpc-win64/plzo.exe $(BUILD)/plzo.exe
 
 .PHONY: cli test-cli cli-win64

@@ -7,15 +7,18 @@ lzop 1.04 writes for the same level, options, name, mode and time, and
 `plzo x` reads every lzop variant ([FORMAT-LZOP.md](FORMAT-LZOP.md)). As
 a recompressor, `plzo r` turns a `.lzo` into a `.plr`, its LZO blocks
 undone for an archiver to compress, and `plzo x` rebuilds the `.lzo` byte
-for byte ([FORMAT-PLR.md](FORMAT-PLR.md)).
+for byte ([FORMAT-PLR.md](FORMAT-PLR.md)). `plzo pc` goes one step further:
+the `.plr` compressed by lz6, a `.plc` that is smaller than the `.lzo`
+([FORMAT-PLC.md](FORMAT-PLC.md)).
 
 ```
 plzo a [options] FILE...     compress:  notes.txt -> notes.txt.lzo
 plzo r [options] FILE...     recompress: notes.txt.lzo -> notes.txt.lzo.plr (its blocks undone)
+plzo pc [options] FILE...    precompress: notes.txt.lzo -> notes.txt.lzo.plc (its .plr, compressed by lz6)
 plzo x [options] FILE...     extract:   notes.txt.lzo -> notes.txt, pack.tzo -> pack.tar,
-                                        notes.txt.lzo.plr -> notes.txt.lzo
-plzo list FILE...            what each .lzo or .plr holds: original size, method, checks, stored name
-plzo t FILE...               test each .lzo or .plr: extract and verify in memory, write nothing
+                                        notes.txt.lzo.plr and notes.txt.lzo.plc -> notes.txt.lzo
+plzo list FILE...            what each .lzo, .plr or .plc holds: original size, method, checks, stored name
+plzo t FILE...               test each .lzo, .plr or .plc: extract and verify in memory, write nothing
 plzo info FILE...            the structure of each file, and what plzo does with it
 plzo report [FILE]           a bug report (none of the file's contents) and a link to open an issue
 plzo bench FILE...           how fast this machine runs a, a --no-verify and x on them
@@ -26,17 +29,18 @@ plzo --version, plzo -V      the build, the compiler, the system
 | switch | what it does |
 |---|---|
 | `-1` .. `-9` | `a`: the level, as lzop's: `-1` LZO1X-1(15), `-2`..`-6` LZO1X-1, `-7`..`-9` LZO1X-999 at that level (default `-3`). `--fast` is `-1`, `--best` `-9`, as in lzop (in PJA `--fast` changes nothing) |
+| `-1` .. `-13` | `pc`: lz6's level (default `-9`). `-1`..`-5` take 200-280 MB and seconds; `-7`..`-13` 450-510 MB, and from `-11` on minutes for 50 MB ([FORMAT-PLC.md](FORMAT-PLC.md#levels)) |
 | `--crc32` | `a`: CRC-32 instead of Adler-32, for the blocks and the header, as `lzop --crc32` |
 | `--filter=N` | `a`: lzop's byte delta filter of stride N (1..16) |
 | `-o PATH` | output name with one input; a directory if it exists or ends in `/` |
 | `--output-dir=DIR` | output directory, and nothing else |
 | `-f`, `--force` | replace an existing output, only with something that verified |
-| `-th N`, `--threads=N` (or `--threads N`) | threads (1..64); by default the processors, up to 8. They go to files, several at once, the largest first; each file's lines still come out in the order of the inputs. A file of `a` also has its check on a thread of its own (below) |
+| `-th N`, `--threads=N` (or `--threads N`) | threads (1..64); by default the processors, up to 8 (`pc`: up to 2, for its memory). They go to files, several at once, the largest first; each file's lines still come out in the order of the inputs. A file of `a` also has its check on a thread of its own (below) |
 | `--max-output=SIZE` | `x`, `t`: refuse an original above SIZE (`4G` by default, `K`/`M`/`G`, `0` = no limit). The size is the sum of the blocks' lengths, read from the block headers before anything is decoded (for a `.plr`, the size in its trailer, after its records are walked) |
 | `--keep-corrupt` | `x`: an output that does not verify stays as `NAME.corrupt` (`.corrupt.1`... if taken; `plzo.corrupt` beside it if the name would be too long): what was decoded before the block that failed |
-| `--no-verify` | `a`, `r`: do not read the output back. It is the same byte for byte; its check costs a second thread, not time (see `--stats`), except at `-7`..`-9`, where `r`'s check recompresses as `x` does |
+| `--no-verify` | `a`, `r`, `pc`: do not read the output back. It is the same byte for byte; its check costs a second thread, not time (see `--stats`), except at `-7`..`-9`, where `r`'s check recompresses as `x` does |
 | `--no-sync` | `a`, `r`, `x`, `report`, `bench`: do not wait for each output to reach the disk before it takes its name: faster on a real disk, but after a power cut an output may be empty or missing |
-| `--clean-temps` | `a`, `r`, `x`: delete the temporaries an interrupted run left in the directories this run writes to: only plzo's (`.plzo-tmp-PID-N`), only regular files, only older than an hour, never one whose process is alive |
+| `--clean-temps` | `a`, `r`, `pc`, `x`: delete the temporaries an interrupted run left in the directories this run writes to: only plzo's (`.plzo-tmp-PID-N`), only regular files, only older than an hour, never one whose process is alive |
 | `-n`, `--dry-run` | do everything but write: an output that exists, or that two inputs share, or (`x`) a `.lzo` that does not verify fails as it would for real |
 | `-q`, `--quiet` | only errors (`--stats` lines still come out, under each file's name) |
 | `--stats` | `a`, `r`, `x`, `t`: after each file where its time went, its threads and its blocks; then a line for the run |
@@ -76,11 +80,14 @@ and `plzo a` never deletes its input.
   `x.tzo.plr`). **`x`** on `NAME.plr` gives `NAME`; without the suffix,
   `-o NAME` is needed. A `.plr` keeps no time or mode: the rebuilt `.lzo`
   gets the time of its extraction.
+- **`pc`**: `FILE.lzo` gives `FILE.lzo.plc`; **`x`** on `NAME.plc` gives
+  `NAME`, as for a `.plr`.
 - **`a`, `r` and `x` are filters**: `a` refuses a `.lzo` (by its magic, not
   its name); `r` takes only lzop files, and refuses one whose blocks are
   all stored (nothing to undo) or of which plzo rebuilds no block (another
-  program's LZO1X, or damage), saying so, rc 1, nothing written; `x` takes
-  a `.lzo` or a `.plr` (by their magic), nothing else.
+  program's LZO1X, or damage), saying so, rc 1, nothing written; `pc` as
+  `r` (and refuses a `.plr` or a `.plc`); `x` takes a `.lzo`, a `.plr` or a
+  `.plc` (by their magic), nothing else.
 
 ## Checking and reporting
 
@@ -93,7 +100,8 @@ when present). `NAME: OK  5.4 KB, adler32 verified` for each one that
 verifies; a file written by `lzop -F` has no checksum, and says so
 (`no checksum to verify`). `plzo: NAME: FAILED: why` on stderr for each that
 does not (exit 1). A `.plr` is rebuilt in memory and its BLAKE3 checked:
-`NAME: OK  70.3 KB (the .lzo), BLAKE3 verified`. Takes `-th`, `-q`,
+`NAME: OK  70.3 KB (the .lzo), BLAKE3 verified`; a `.plc` too, through its
+lz6 frame (whose own checksum is checked first). Takes `-th`, `-q`,
 `--max-output`, `--stats` and `--json`.
 
 ### `plzo info FILE...`
@@ -209,10 +217,11 @@ second read of the input: its time is shown apart (`verify ... beside it`,
 | every one | `ok`; `error` when it failed; `internal_error` when it met a bug |
 | `a` | `output`, `original_size`, `lzo_size`, `ratio_percent`, `level` |
 | `r` | `output`, `lzo_size`, `plr_size`, `blocks` (compressed blocks in the `.lzo`), `blocks_undone` |
+| `pc` | `output`, `lzo_size`, `plc_size`, `ratio_percent` (of the `.lzo`), `level`, `blocks`, `blocks_undone` |
 | `x` | `output`, `original_size`, `lzo_size` (of a `.plr`: `original_size` is the `.lzo`'s, `lzo_size` the `.plr`'s) |
-| `t` | `original_size`, `lzo_size`, `checksums`; of a `.plr`: `original_size`, `plr_size`, `checksums` (`blake3`) |
-| `list` | `original_size`, `lzo_size`, `ratio_percent`, `method`, `level`, `checksums`, `filter`, `stored_name`, `mtime`, `mode`, `members`, `blocks`; of a `.plr`: `original_size`, `plr_size`, `ratio_percent`, `members`, `blocks_undone`, `raw_size`, `blake3_128`, `method`, `level` |
-| `info` | `format` (`lzop`, `plr ...` or `not lzop`), `size`, `header`, `members`, `blocks`, `stored_blocks`, `original_size`, `trailing_bytes`, `problems`; then `plzo`: `command`, `ok`, `summary`, and for `a` `takes`, `method`, `level`, `lzo_size`, `ratio_percent`; for `x` `original_size` or `error` |
+| `t` | `original_size`, `lzo_size`, `checksums`; of a `.plr`: `original_size`, `plr_size`, `checksums` (`blake3`); of a `.plc`: `plc_size` for `plr_size` |
+| `list` | `original_size`, `lzo_size`, `ratio_percent`, `method`, `level`, `checksums`, `filter`, `stored_name`, `mtime`, `mode`, `members`, `blocks`; of a `.plr`: `original_size`, `plr_size`, `ratio_percent`, `members`, `blocks_undone`, `raw_size`, `blake3_128`, `method`, `level`; of a `.plc`: those, with `plc_size`, `plr_size` (inside it) and `lz6_level` |
+| `info` | `format` (`lzop`, `plr ...`, `plc ...` or `not lzop`), `size`, `header`, `members`, `blocks`, `stored_blocks`, `original_size`, `trailing_bytes`, `problems`; then `plzo`: `command`, `ok`, `summary`, and for `a` `takes`, `method`, `level`, `lzo_size`, `ratio_percent`; for `x` `original_size` or `error` |
 | `--stats` | `stats`: each stage's `NAME_ms`, `verify_ms`, `total_ms`, `threads`, `blocks` |
 
 ## Nothing written that did not verify
@@ -224,7 +233,10 @@ second read of the input: its time is shown apart (`verify ... beside it`,
 - `r` writes the `.plr` while a second thread rebuilds the `.lzo` from it
   and compares it with the input, read again, as `a` does; the name is
   taken only if every byte matched and at least one block was undone.
-- `x` on a `.plr`: its records walked and its size checked against
+- `pc` the same, through everything it wrote: the second thread
+  decompresses the lz6 frame as it comes, rebuilds the `.lzo` from the
+  `.plr` inside it and compares it with the input.
+- `x` on a `.plr` (or a `.plc`, through its lz6 frame, checksum included): its records walked and its size checked against
   `--max-output` before anything is rebuilt; then the `.lzo` rebuilt, and
   its size and BLAKE3-128 compared with the trailer's before the output
   takes its name.

@@ -40,6 +40,7 @@ reads every file lzop writes. Not plzo's to change.
 | the 7-Zip coder's framing (method `03 7F 70`, LZO1X) | [FORMAT-7Z.md](FORMAT-7Z.md) | experimental; frozen in a 0.9.x, after which every release reads it |
 | the zpaq-std `-ma` codec `lzo1x` | `plugins/zpaqstd/` | one plain LZO1X stream per block, so any zpaq extracts it with the block's ZPAQL decoder (`lzo1x.zpaql`); the decoder freezes with the 0.9.x |
 | the `.plr` file of `plzo r` (magic `89 50 4C 52 0D 0A 1A 0A`) | [FORMAT-PLR.md](FORMAT-PLR.md) | experimental, version 0; its body is the `lzop0` stream below. Frozen in a 0.9.x; a `.plr` a release wrote is read by every later one |
+| the `.plc` file of `plzo pc` (magic `89 50 4C 43 0D 0A 1A 0A`) | [FORMAT-PLC.md](FORMAT-PLC.md) | experimental, version 0: a `.plr` in one lz6 frame. Frozen in a 0.9.x; a `.plc` a release wrote is read by every later one. Its bytes for a given input may change with lz6's version and level; the format does not |
 | the zpaq-std `-sa` codec `lzop0` | [FORMAT-SA.md](FORMAT-SA.md) | experimental, version 0. The codec's name carries the version: a change makes a new name (`lzop1`, ...), and `lzop0` blocks keep being read by every release and by any zpaq through their own ZPAQL |
 
 What may always change: speed, memory, the CLI's output (not its exit
