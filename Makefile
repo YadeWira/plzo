@@ -76,18 +76,30 @@ LZ6DIR  := vendor/lz6/lib
 LZ6SRC  := $(LZ6DIR)/lz6.c $(LZ6DIR)/lz6hc.c $(LZ6DIR)/lz6frame.c $(LZ6DIR)/xxhash.c \
            $(LZ6DIR)/entropy/lz6seq.c $(LZ6DIR)/entropy/lz6fse.c $(LZ6DIR)/entropy/lz6huf.c
 LZ6OBJ  := $(if $(NOLZ6),,$(patsubst %.c,$(BUILD)/lz6/%.o,$(notdir $(LZ6SRC))))
-LZ6FLAGS := -O2 -DXXH_NAMESPACE=LZ6_ -I$(LZ6DIR) -I$(LZ6DIR)/entropy
-$(BUILD)/lz6/%.o: $(LZ6DIR)/%.c $(wildcard $(LZ6DIR)/*.h $(LZ6DIR)/entropy/*.h)
+LZ6GLUE := vendor/lz6-glue/plzo_lz6_glue.h
+LZ6FLAGS := -O2 -DXXH_NAMESPACE=LZ6_ -include $(LZ6GLUE) -I$(LZ6DIR) -I$(LZ6DIR)/entropy
+# macOS: the BMI2 dispatch's __builtin_cpu_supports needs compiler-rt, which FPC does not link
+ifeq ($(UNAME),Darwin)
+LZ6CFLAGS += -DLZ6SEQ_NO_DYNAMIC_BMI2
+endif
+$(BUILD)/lz6/%.o: $(LZ6DIR)/%.c $(wildcard $(LZ6DIR)/*.h $(LZ6DIR)/entropy/*.h) $(LZ6GLUE)
 	mkdir -p $(BUILD)/lz6
 	$(CC) $(LZ6FLAGS) $(LZ6CFLAGS) -c $< -o $@
-$(BUILD)/lz6/%.o: $(LZ6DIR)/entropy/%.c $(wildcard $(LZ6DIR)/*.h $(LZ6DIR)/entropy/*.h)
+$(BUILD)/lz6/%.o: $(LZ6DIR)/entropy/%.c $(wildcard $(LZ6DIR)/*.h $(LZ6DIR)/entropy/*.h) $(LZ6GLUE)
 	mkdir -p $(BUILD)/lz6
 	$(CC) $(LZ6FLAGS) $(LZ6CFLAGS) -c $< -o $@
 CLI_LZ6 := $(if $(LZ6OBJ),-dPLZO_LZ6 -Fo$(BUILD)/lz6)
+# units built with and without lz6 differ (PLZO_LZ6): each set has its own
+# directory, so that switching NOLZ6 never links a stale one
+FPCOUT  := $(BUILD)/fpc$(if $(LZ6OBJ),,-nolz6)
 cli: $(BUILD)/plzo
-$(BUILD)/plzo: src/plzo_cli.pas $(CLI_UNITS) $(ASMOBJ) $(LZ6OBJ) | $(BUILD)
-	mkdir -p $(BUILD)/fpc
-	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -O3 -FU$(BUILD)/fpc -Fupas -Fipas $(CLI_ASM) $(CLI_LZ6) -o$(BUILD)/plzo src/plzo_cli.pas
+# the flags of the last build: a change (NOLZ6, NOASM) relinks the command
+CLI_FLAGS := $(CLI_ASM) $(CLI_LZ6)
+$(BUILD)/cli-flags: FORCE | $(BUILD)
+	@echo '$(CLI_FLAGS)' | cmp -s - $@ || echo '$(CLI_FLAGS)' > $@
+$(BUILD)/plzo: src/plzo_cli.pas $(CLI_UNITS) $(ASMOBJ) $(LZ6OBJ) $(BUILD)/cli-flags | $(BUILD)
+	mkdir -p $(FPCOUT)
+	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -O3 -FU$(FPCOUT) -Fupas -Fipas $(CLI_ASM) $(CLI_LZ6) -o$(BUILD)/plzo src/plzo_cli.pas
 
 # the command from the outside (tests/cli.sh); CLI_WORK: its work directory
 CLI_WORK ?= $(BUILD)/cli-test
@@ -110,7 +122,8 @@ cli-win64: | $(BUILD)
 	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Twin64 -O3 -FU$(BUILD)/fpc-win64 -Fupas -Fipas $$asm $$lz6 -o$(BUILD)/fpc-win64/plzo.exe src/plzo_cli.pas
 	cp $(BUILD)/fpc-win64/plzo.exe $(BUILD)/plzo.exe
 
-.PHONY: cli test-cli cli-win64
+.PHONY: cli test-cli cli-win64 FORCE
+FORCE:
 
 # 7-Zip codec plugin (c/plzo7z.c): the whole library plus 7-Zip's exports,
 # for the Codecs folder next to 7-Zip. Windows builds: make 7z-win

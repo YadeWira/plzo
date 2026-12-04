@@ -578,6 +578,9 @@ begin
       if v.failure <> '' then begin
         Result.bug := True; Result.error := 'the check failed: ' + v.failure; Exit;
       end;
+      if (v.rc = PLR_E_NOMEM) and not v.cmp.mismatch then begin
+        Result.error := 'out of memory (its check)'; Exit;
+      end;
       if (v.rc <> PLR_OK) or v.cmp.mismatch or (v.cmp.count <> rd.count) or (verifySrc.Read(extra, 1) <> 0) then begin
         Result.bug := True;
         if v.cmp.mismatch or (v.rc = PLR_OK) then Result.error := 'its .' + Ext + ' does not rebuild the input'
@@ -1027,8 +1030,9 @@ begin
   n.Str('format', 'plc (a .plr compressed by lz6)');
   n.Num('size', s.Size);
   rc := PlcScan(s, st, info, err);
-  n.Num('version', PLC_VERSION);
-  n.Str('method', 'lz6');
+  if info.version >= 0 then n.Num('version', info.version);
+  if info.method = PLC_METHOD_LZ6 then n.Str('method', 'lz6')
+  else if info.method >= 0 then n.Num('method', info.method);
   if info.level > 0 then n.Num('level', info.level);
   if info.plrSize > 0 then n.Num('plr_size', info.plrSize);
   n.Num('members', st.members);

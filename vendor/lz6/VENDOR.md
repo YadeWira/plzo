@@ -8,14 +8,19 @@ The library `plzo pc` compresses a `.plr` with ([FORMAT-PLC.md](../../doc/FORMAT
 | version | 2.1.0 (tag `v2.1.0`) |
 | licence | MIT ([LICENSE](LICENSE)) |
 | files | `lib/`: the block coders (`lz6.c`, `lz6hc.c`), the frame (`lz6frame.c`), XXH32 (`xxhash.c`), the sequence codec (`entropy/`), and their headers. Nothing else: no programs, tests or build files |
-| changes | none: the files are as `git archive v2.1.0` gives them |
+| changes | none: the files are as `git archive v2.1.0` gives them (plzo's glue is outside, in `vendor/lz6-glue/`) |
 
 ## How plzo builds it
 
 `make cli` compiles these files with the C compiler (`-O2
 -DXXH_NAMESPACE=LZ6_`) into `build/lz6/`, and the Pascal command links the
-objects (`pas/plzolz6.pas`, `PLZO_LZ6`). On Linux and macOS they use the
-system's C library. On Windows (`make cli-win64`) FPC links none, and the
+objects (`pas/plzolz6.pas`, `PLZO_LZ6`). Every source gets
+`vendor/lz6-glue/plzo_lz6_glue.h` forced in (`-include`), plzo's own file:
+lz6's `malloc`, `calloc`, `realloc`, `free` and `getenv` go to
+`pas/plzolz6.pas`, which notes a failed allocation (lz6 reports it as it
+reports damage: plzo says "out of memory" instead) and answers every
+`getenv` with nothing (lz6's debugging switches never change a `.plc`). On
+Linux and macOS the rest is the system's C library (and libgcc on Linux). On Windows (`make cli-win64`) FPC links none, and the
 few C functions lz6 calls (allocation, `mem*`, `qsort`, `log2`, the stack
 probe) are given by `pas/plzolz6.pas`; lz6 is built there with
 `-DLZ6SEQ_NO_DYNAMIC_BMI2` (no run-time CPU dispatch).
@@ -29,7 +34,12 @@ for a `.plc`. `plzo --version` says which (`lz6:`).
    lib/lz6hc.h lib/lz6frame.c lib/lz6frame.h lib/lz6frame_static.h
    lib/lz6common.h lib/mem.h lib/xxhash.c lib/xxhash.h lib/entropy | tar x -C vendor/lz6`
 2. `LZ6_VENDORED` in `pas/plzolz6.pas`, and `LZ6_LEVEL_MAX` if the levels
-   changed (lz6 2.2.0: 1 .. 15).
+   changed (lz6 2.2.0: 1 .. 15). A frame written at 2.2.0's levels 14 and
+   15 has version '11' in its FLG byte, which lz6 2.1.0 refuses
+   (`headerVersion_wrong`): a plzo with 2.1.0 says the `.plc` is damaged.
+   2.2.0 adds no C function to the ones the Windows shims give. An
+   allocation lz6 makes outside `malloc`/`calloc`/`realloc` would escape the
+   glue: `nm -u` on the objects shows it.
 3. `make cli test-cli`, and `make cli-win64` (a new C function lz6 calls
    shows up there as an undefined symbol: give it in `pas/plzolz6.pas`).
 4. A `.plc` written by the previous version still has to be read (lz6

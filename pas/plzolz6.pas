@@ -44,6 +44,7 @@ type
   public
     count: QWord;              { bytes taken in }
     failure: string;           { why it stopped ('' while it goes) }
+    oom: Boolean;              { lz6 could not get the memory it asked for }
     constructor Create(dest: TStream; level: Integer);
     destructor Destroy; override;
     function Write(const Buffer; Count_: Longint): Longint; override;
@@ -65,12 +66,16 @@ type
   public
     count: QWord;              { bytes given out }
     failure: string;           { damage found ('' if none) }
+    oom: Boolean;              { lz6 could not get the memory it asked for:
+                                 not damage (failure says out of memory) }
     constructor Create(src: TStream);
     destructor Destroy; override;
     function Read(var Buffer; Count_: Longint): Longint; override;
     function Write(const Buffer; Count_: Longint): Longint; override;
     { the frame ended where it should, and nothing came after it }
     function Complete: Boolean;
+    { lz6 says the frame ended }
+    property Ended: Boolean read fEnded;
   end;
 
 implementation
@@ -86,41 +91,83 @@ implementation
 {$ifndef MSWINDOWS}
 {$linklib c}
 {$ifndef DARWIN}{$linklib m}{$endif}
-{ __builtin_cpu_supports (lz6huf.c's BMI2 path, x86-64 only) is libgcc's }
-{$if defined(LINUX) and defined(CPUX86_64)}{$linklib gcc}{$endif}
+{ libgcc: __builtin_cpu_supports (x86-64), 64-bit division (i386),
+  outlined atomics (AArch64) }
+{$ifdef LINUX}{$linklib gcc}{$endif}
 {$endif}
+
+{ lz6's allocations and getenv come here (vendor/lz6-glue/plzo_lz6_glue.h,
+  forced into its sources): a failed allocation is noted for the thread
+  that asked, so that running short of memory is told apart from damage
+  (lz6 reports both as the same error), and lz6's debugging switches
+  (environment variables) never change what plzo writes }
+threadvar
+  Lz6Oom: Boolean;
+
+{$ifndef MSWINDOWS}
+function libc_malloc(n: PtrUInt): Pointer; cdecl; external name 'malloc';
+function libc_calloc(n, size: PtrUInt): Pointer; cdecl; external name 'calloc';
+function libc_realloc(p: Pointer; n: PtrUInt): Pointer; cdecl; external name 'realloc';
+procedure libc_free(p: Pointer); cdecl; external name 'free';
+{$endif}
+
+function plzo_lz6_malloc(n: PtrUInt): Pointer; cdecl; public name 'plzo_lz6_malloc';
+begin
+  if n = 0 then n := 1;
+  {$ifdef MSWINDOWS}
+  try Result := GetMem(n); except on EOutOfMemory do Result := nil; end;
+  {$else}
+  Result := libc_malloc(n);
+  {$endif}
+  if Result = nil then Lz6Oom := True;
+end;
+
+function plzo_lz6_calloc(n, size: PtrUInt): Pointer; cdecl; public name 'plzo_lz6_calloc';
+begin
+  if (size <> 0) and (n > High(PtrUInt) div size) then begin Lz6Oom := True; Exit(nil); end;
+  {$ifdef MSWINDOWS}
+  n := n * size;
+  if n = 0 then n := 1;
+  try Result := AllocMem(n); except on EOutOfMemory do Result := nil; end;
+  {$else}
+  if (n = 0) or (size = 0) then begin n := 1; size := 1; end;
+  Result := libc_calloc(n, size);
+  {$endif}
+  if Result = nil then Lz6Oom := True;
+end;
+
+function plzo_lz6_realloc(p: Pointer; n: PtrUInt): Pointer; cdecl; public name 'plzo_lz6_realloc';
+begin
+  if n = 0 then n := 1;
+  {$ifdef MSWINDOWS}
+  Result := p;
+  try ReAllocMem(Result, n); except on EOutOfMemory do Result := nil; end;
+  {$else}
+  Result := libc_realloc(p, n);
+  {$endif}
+  if Result = nil then Lz6Oom := True;
+end;
+
+procedure plzo_lz6_free(p: Pointer); cdecl; public name 'plzo_lz6_free';
+begin
+  {$ifdef MSWINDOWS}
+  FreeMem(p);
+  {$else}
+  libc_free(p);
+  {$endif}
+end;
+
+function plzo_lz6_getenv(name: PAnsiChar): PAnsiChar; cdecl; public name 'plzo_lz6_getenv';
+begin
+  Result := nil;
+end;
 {$endif}
 
 {$if defined(PLZO_LZ6) and defined(MSWINDOWS)}
-{ Windows: FPC links no C library, so the few C functions lz6 calls are
-  here (make cli-win64 builds lz6 with -DLZ6SEQ_NO_DYNAMIC_BMI2, which
-  leaves only these and the stack probe). Its fprintf calls are in
-  paths for debugging and abort: they print nothing here. }
-
-function c_malloc(n: PtrUInt): Pointer; cdecl; public name 'malloc';
-begin
-  if n = 0 then n := 1;
-  Result := GetMem(n);
-end;
-
-function c_calloc(n, size: PtrUInt): Pointer; cdecl; public name 'calloc';
-begin
-  if (size <> 0) and (n > High(PtrUInt) div size) then Exit(nil);
-  n := n * size;
-  if n = 0 then n := 1;
-  Result := AllocMem(n);
-end;
-
-function c_realloc(p: Pointer; n: PtrUInt): Pointer; cdecl; public name 'realloc';
-begin
-  if n = 0 then n := 1;
-  Result := ReAllocMem(p, n);
-end;
-
-procedure c_free(p: Pointer); cdecl; public name 'free';
-begin
-  FreeMem(p);
-end;
+{ Windows: FPC links no C library, so the few other C functions lz6 calls
+  are here (make cli-win64 builds lz6 with -DLZ6SEQ_NO_DYNAMIC_BMI2, which
+  leaves only these and the stack probe). Its fprintf calls are in paths
+  for debugging and abort: they print nothing here. }
 
 function c_memcpy(d, s: Pointer; n: PtrUInt): Pointer; cdecl; public name 'memcpy';
 begin
@@ -173,11 +220,6 @@ end;
 procedure c_abort; cdecl; public name 'abort';
 begin
   Halt(3);
-end;
-
-function c_getenv(name: PAnsiChar): PAnsiChar; cdecl; public name 'getenv';
-begin
-  Result := nil;
 end;
 
 function c_atoi(s: PAnsiChar): LongInt; cdecl; public name 'atoi';
@@ -280,7 +322,11 @@ begin
   fDest := dest;
   {$ifdef PLZO_LZ6}
   if (level < LZ6_LEVEL_MIN) or (level > LZ6_LEVEL_MAX) then raise ELz6.Create('lz6: no level ' + IntToStr(level));
-  if Lz6Error(LZ6F_createCompressionContext(fCtx, LZ6F_VERSION), msg) then raise ELz6.Create(msg);
+  Lz6Oom := False;
+  if Lz6Error(LZ6F_createCompressionContext(fCtx, LZ6F_VERSION), msg) then begin
+    if Lz6Oom then raise EOutOfMemory.Create('out of memory');
+    raise ELz6.Create(msg);
+  end;
   p := Default(TLz6Prefs);
   p.frameInfo.blockSizeID := LZ6F_MAX64MB;
   p.frameInfo.blockMode := LZ6F_BLOCK_INDEPENDENT;
@@ -291,6 +337,7 @@ begin
     that block, coded }
   SetLength(fOut, LZ6F_compressBound(IN_CHUNK, @p));
   r := LZ6F_compressBegin(fCtx, @fOut[0], Length(fOut), @p);
+  if Lz6Oom then raise EOutOfMemory.Create('out of memory');
   if Lz6Error(r, msg) then raise ELz6.Create(msg);
   Emit(r);
   {$else}
@@ -327,6 +374,9 @@ begin
     k := Count_;
     if k > IN_CHUNK then k := IN_CHUNK;
     r := LZ6F_compressUpdate(fCtx, @fOut[0], Length(fOut), p, k, nil);
+    { lz6 may also go on without its match finder when that allocation
+      fails (the block then stored): out of memory all the same }
+    if Lz6Oom then begin oom := True; failure := 'out of memory'; Exit(0); end;
     if Lz6Error(r, msg) then begin failure := msg; Exit(0); end;
     Emit(r);
     if failure <> '' then Exit(0);
@@ -348,7 +398,8 @@ begin
     {$ifdef PLZO_LZ6}
     if failure = '' then begin
       r := LZ6F_compressEnd(fCtx, @fOut[0], Length(fOut), nil);
-      if Lz6Error(r, msg) then failure := msg else Emit(r);
+      if Lz6Oom then begin oom := True; failure := 'out of memory'; end
+      else if Lz6Error(r, msg) then failure := msg else Emit(r);
     end;
     {$endif}
     SetLength(fOut, 0);
@@ -364,7 +415,11 @@ begin
   inherited Create;
   fSrc := src;
   {$ifdef PLZO_LZ6}
-  if Lz6Error(LZ6F_createDecompressionContext(fCtx, LZ6F_VERSION), msg) then raise ELz6.Create(msg);
+  Lz6Oom := False;
+  if Lz6Error(LZ6F_createDecompressionContext(fCtx, LZ6F_VERSION), msg) then begin
+    if Lz6Oom then raise EOutOfMemory.Create('out of memory');
+    raise ELz6.Create(msg);
+  end;
   SetLength(fIn, IN_CHUNK);
   SetLength(fOut, OUT_CHUNK);
   {$else}
@@ -399,6 +454,7 @@ begin
     sn := fInLen - fInPos;
     dn := Length(fOut);
     r := LZ6F_decompress(fCtx, @fOut[0], dn, @fIn[fInPos], sn, nil);
+    if Lz6Oom then begin oom := True; failure := 'out of memory'; Exit; end;
     if Lz6Error(r, msg) then begin failure := 'the lz6 frame is damaged (' + msg + ')'; Exit; end;
     Inc(fInPos, sn);
     if r = 0 then fEnded := True;

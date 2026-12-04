@@ -32,6 +32,7 @@ const
 
 type
   TPlcInfo = record
+    version, method: Integer;  { its header's (-1: not read) }
     level: Integer;        { what its header says it was written at }
     frameSize: QWord;      { the lz6 frame's bytes }
     plrSize: QWord;        { the .plr inside it }
@@ -80,7 +81,8 @@ begin
   try
     Result := PlrEncode(inS, w, st);
     if (Result = PLR_OK) and not w.Finish then Result := PLR_E_WRITE;
-    if w.failure <> '' then begin
+    if w.oom then begin err := 'out of memory'; Result := PLR_E_NOMEM; end
+    else if w.failure <> '' then begin
       err := w.failure;
       if Result = PLR_OK then Result := PLR_E_WRITE;
     end;
@@ -93,10 +95,12 @@ function ReadHeader(inS: TStream; out info: TPlcInfo; out err: string): Boolean;
 var h: array[0..PLC_HEAD - 1] of Byte; n: Longint;
 begin
   info := Default(TPlcInfo);
+  info.version := -1; info.method := -1;
   Result := False;
   n := inS.Read(h, PLC_HEAD);
   if (n < 8) or not CompareMem(@h[0], @PLC_MAGIC[0], 8) then begin err := 'not a .plc file'; Exit; end;
   if n < PLC_HEAD then begin err := 'cut short in its header'; Exit; end;
+  info.version := h[8]; info.method := h[9];
   if h[8] <> PLC_VERSION then begin
     err := 'a .plc of version ' + IntToStr(h[8]) + ', which this plzo does not read'; Exit;
   end;
@@ -121,16 +125,22 @@ begin
     r := TLz6Reader.Create(inS);
   except
     on e: EOutOfMemory do begin err := 'out of memory'; Exit(PLR_E_NOMEM); end;
+    on e: ELz6 do begin err := e.Message; Exit(PLR_E_CORRUPT); end;
   end;
   try
     if rebuild then Result := PlrDecode(r, outS, st, err)
     else Result := PlrScan(r, st, err, at);
     { damage in the frame is what to say, not what the .plr made of it }
     if r.failure <> '' then begin
-      err := r.failure; if Result <> PLR_E_WRITE then Result := PLR_E_CORRUPT;
+      err := r.failure;
+      if r.oom then Result := PLR_E_NOMEM
+      else if Result <> PLR_E_WRITE then Result := PLR_E_CORRUPT;
     end else if (Result = PLR_OK) and not r.Complete then begin
-      err := r.failure; Result := PLR_E_CORRUPT;
-    end;
+      err := r.failure;
+      if r.oom then Result := PLR_E_NOMEM else Result := PLR_E_CORRUPT;
+    end else if (Result <> PLR_OK) and r.Ended and (r.count = 0) then
+      { lz6 read a frame with nothing in it (a skippable or an empty one) }
+      err := 'the lz6 frame holds nothing: no .plr in it';
     info.plrSize := r.count;
     try info.frameSize := QWord(inS.Position - p0 - PLC_HEAD); except end;
   finally

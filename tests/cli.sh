@@ -302,6 +302,13 @@ check "  cut short, or bytes after its end: rc 1, nothing written" bash -c "
   '$PLZO' x '$W/pc/more.lzo.plc' 2>&1 | grep -q 'bytes after' && [ ! -e '$W/pc/more.lzo' ]"
 check "  --max-output below the .lzo: rc 1 before rebuilding" bash -c "
   '$PLZO' t --max-output=1K '$W/pc/v.plc' 2>&1 | grep -q 'larger than --max-output'"
+python3 -I -c "
+import sys; d = open(sys.argv[1], 'rb').read(); open(sys.argv[2], 'wb').write(d[:12] + bytes([0x50, 0x2a, 0x4d, 0x18, 0, 0, 0, 0]))" "$W/pc/v.plc" "$W/pc/skip.lzo.plc"
+check "  an lz6 frame with nothing in it (skippable): rc 1, says so" bash -c "
+  '$PLZO' t '$W/pc/skip.lzo.plc' 2>&1 | grep -q 'holds nothing'"
+check "short of memory (ulimit -v): pc and t say out of memory, rc 1 (not a bug)" bash -c "
+  out=\$( (ulimit -v 150000; '$PLZO' pc -9 -f '$W/pc/orig.lzo' -o '$W/pc/oom.plc') 2>&1 ); [ \$? -eq 1 ] && [[ \$out == *'out of memory'* ]] &&
+  [ ! -e '$W/pc/oom.plc' ] && out=\$( (ulimit -v 90000; '$PLZO' t '$W/pc/v.plc') 2>&1 ); [ \$? -eq 1 ] && [[ \$out == *'out of memory'* ]]"
 else
   echo "  (this build has no lz6: pc skipped)"
 fi
