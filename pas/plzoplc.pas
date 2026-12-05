@@ -1,16 +1,16 @@
-{ .plc: a .plr compressed (doc/FORMAT-PLC.md). pc's file: an lzop file's
-  LZO blocks undone (the .plr of r), and the .plr then compressed by lz6.
+{ .plc: a .plpc compressed (doc/FORMAT-PLC.md). rr's file: an lzop file's
+  LZO blocks undone (the .plpc of pc), and the .plpc then compressed by lz6.
 
     a header   magic 89 'P' 'L' 'C' 0D 0A 1A 0A, version 0, method 1 (lz6),
                the level it was written at (information only), 0
-    the body   one lz6 frame (sequence codec) whose content is the .plr
+    the body   one lz6 frame (sequence codec) whose content is the .plpc
 
-  Nothing else: the frame's checksum covers the .plr, the .plr's trailer
+  Nothing else: the frame's checksum covers the .plpc, the .plpc's trailer
   the original (its size and BLAKE3-128).
 
-    PlcEncode  pc: lzop file in, .plc out (PlrEncode into a TLz6Writer)
-    PlcDecode  x, t: the original rebuilt, through the frame and the .plr
-    PlcScan    list, info: the .plr's records, nothing recompressed (the
+    PlcEncode  rr: lzop file in, .plc out (PlpcEncode into a TLz6Writer)
+    PlcDecode  x, t: the original rebuilt, through the frame and the .plpc
+    PlcScan    list, info: the .plpc's records, nothing recompressed (the
                frame is still decompressed: cheap next to the LZO)
   SPDX-License-Identifier: MIT }
 unit plzoplc;
@@ -21,7 +21,7 @@ unit plzoplc;
 
 interface
 
-uses SysUtils, Classes, plzoplr, plzolz6;
+uses SysUtils, Classes, plzoplpc, plzolz6;
 
 const
   PLC_MAGIC: array[0..7] of Byte = ($89, Ord('P'), Ord('L'), Ord('C'), $0d, $0a, $1a, $0a);
@@ -35,20 +35,20 @@ type
     version, method: Integer;  { its header's (-1: not read) }
     level: Integer;        { what its header says it was written at }
     frameSize: QWord;      { the lz6 frame's bytes }
-    plrSize: QWord;        { the .plr inside it }
+    plpcSize: QWord;        { the .plpc inside it }
   end;
 
 function IsPlc(s: TStream): Boolean;
 
-{ pc: inS an lzop file from its start; level 1 .. 13. The codes are r's
-  (PLR_*); err says why for any but PLR_OK. }
-function PlcEncode(inS, outS: TStream; level: Integer; out st: TPlrStats; out err: string): Integer;
+{ rr: inS an lzop file from its start; level 1 .. 13. The codes are pc's
+  (PLPC_*); err says why for any but PLPC_OK. }
+function PlcEncode(inS, outS: TStream; level: Integer; out st: TPlpcStats; out err: string): Integer;
 
 { x, t: inS a .plc from its start; outS gets the original }
-function PlcDecode(inS, outS: TStream; out st: TPlrStats; out info: TPlcInfo; out err: string): Integer;
+function PlcDecode(inS, outS: TStream; out st: TPlpcStats; out info: TPlcInfo; out err: string): Integer;
 
 { list, info }
-function PlcScan(inS: TStream; out st: TPlrStats; out info: TPlcInfo; out err: string): Integer;
+function PlcScan(inS: TStream; out st: TPlpcStats; out info: TPlcInfo; out err: string): Integer;
 
 implementation
 
@@ -60,31 +60,31 @@ begin
   s.Position := p;
 end;
 
-function PlcEncode(inS, outS: TStream; level: Integer; out st: TPlrStats; out err: string): Integer;
+function PlcEncode(inS, outS: TStream; level: Integer; out st: TPlpcStats; out err: string): Integer;
 var h: array[0..PLC_HEAD - 1] of Byte; w: TLz6Writer;
 begin
   err := '';
-  st := Default(TPlrStats);
+  st := Default(TPlpcStats);
   Move(PLC_MAGIC[0], h[0], 8);
   h[8] := PLC_VERSION; h[9] := PLC_METHOD_LZ6; h[10] := Byte(level); h[11] := 0;
   try
     outS.WriteBuffer(h, PLC_HEAD);
   except
-    on e: Exception do begin err := 'could not write it: ' + e.Message; Exit(PLR_E_WRITE); end;
+    on e: Exception do begin err := 'could not write it: ' + e.Message; Exit(PLPC_E_WRITE); end;
   end;
   try
     w := TLz6Writer.Create(outS, level);
   except
-    on e: EOutOfMemory do begin err := 'out of memory'; Exit(PLR_E_NOMEM); end;
-    on e: Exception do begin err := e.Message; Exit(PLR_E_WRITE); end;
+    on e: EOutOfMemory do begin err := 'out of memory'; Exit(PLPC_E_NOMEM); end;
+    on e: Exception do begin err := e.Message; Exit(PLPC_E_WRITE); end;
   end;
   try
-    Result := PlrEncode(inS, w, st);
-    if (Result = PLR_OK) and not w.Finish then Result := PLR_E_WRITE;
-    if w.oom then begin err := 'out of memory'; Result := PLR_E_NOMEM; end
+    Result := PlpcEncode(inS, w, st);
+    if (Result = PLPC_OK) and not w.Finish then Result := PLPC_E_WRITE;
+    if w.oom then begin err := 'out of memory'; Result := PLPC_E_NOMEM; end
     else if w.failure <> '' then begin
       err := w.failure;
-      if Result = PLR_OK then Result := PLR_E_WRITE;
+      if Result = PLPC_OK then Result := PLPC_E_WRITE;
     end;
   finally
     w.Free;
@@ -113,47 +113,47 @@ begin
   Result := True;
 end;
 
-function Through(inS, outS: TStream; rebuild: Boolean; out st: TPlrStats; out info: TPlcInfo;
+function Through(inS, outS: TStream; rebuild: Boolean; out st: TPlpcStats; out info: TPlcInfo;
   out err: string): Integer;
 var r: TLz6Reader; at: Int64; p0: Int64;
 begin
-  st := Default(TPlrStats); err := '';
+  st := Default(TPlpcStats); err := '';
   p0 := 0;
   try p0 := inS.Position; except end;
-  if not ReadHeader(inS, info, err) then Exit(PLR_E_CORRUPT);
+  if not ReadHeader(inS, info, err) then Exit(PLPC_E_CORRUPT);
   try
     r := TLz6Reader.Create(inS);
   except
-    on e: EOutOfMemory do begin err := 'out of memory'; Exit(PLR_E_NOMEM); end;
-    on e: ELz6 do begin err := e.Message; Exit(PLR_E_CORRUPT); end;
+    on e: EOutOfMemory do begin err := 'out of memory'; Exit(PLPC_E_NOMEM); end;
+    on e: ELz6 do begin err := e.Message; Exit(PLPC_E_CORRUPT); end;
   end;
   try
-    if rebuild then Result := PlrDecode(r, outS, st, err)
-    else Result := PlrScan(r, st, err, at);
-    { damage in the frame is what to say, not what the .plr made of it }
+    if rebuild then Result := PlpcDecode(r, outS, st, err)
+    else Result := PlpcScan(r, st, err, at);
+    { damage in the frame is what to say, not what the .plpc made of it }
     if r.failure <> '' then begin
       err := r.failure;
-      if r.oom then Result := PLR_E_NOMEM
-      else if Result <> PLR_E_WRITE then Result := PLR_E_CORRUPT;
-    end else if (Result = PLR_OK) and not r.Complete then begin
+      if r.oom then Result := PLPC_E_NOMEM
+      else if Result <> PLPC_E_WRITE then Result := PLPC_E_CORRUPT;
+    end else if (Result = PLPC_OK) and not r.Complete then begin
       err := r.failure;
-      if r.oom then Result := PLR_E_NOMEM else Result := PLR_E_CORRUPT;
-    end else if (Result <> PLR_OK) and r.Ended and (r.count = 0) then
+      if r.oom then Result := PLPC_E_NOMEM else Result := PLPC_E_CORRUPT;
+    end else if (Result <> PLPC_OK) and r.Ended and (r.count = 0) then
       { lz6 read a frame with nothing in it (a skippable or an empty one) }
-      err := 'the lz6 frame holds nothing: no .plr in it';
-    info.plrSize := r.count;
+      err := 'the lz6 frame holds nothing: no .plpc in it';
+    info.plpcSize := r.count;
     try info.frameSize := QWord(inS.Position - p0 - PLC_HEAD); except end;
   finally
     r.Free;
   end;
 end;
 
-function PlcDecode(inS, outS: TStream; out st: TPlrStats; out info: TPlcInfo; out err: string): Integer;
+function PlcDecode(inS, outS: TStream; out st: TPlpcStats; out info: TPlcInfo; out err: string): Integer;
 begin
   Result := Through(inS, outS, True, st, info, err);
 end;
 
-function PlcScan(inS: TStream; out st: TPlrStats; out info: TPlcInfo; out err: string): Integer;
+function PlcScan(inS: TStream; out st: TPlpcStats; out info: TPlcInfo; out err: string): Integer;
 begin
   Result := Through(inS, nil, False, st, info, err);
 end;

@@ -1,6 +1,6 @@
 # lz6, vendored
 
-The library `plzo pc` compresses a `.plr` with ([FORMAT-PLC.md](../../doc/FORMAT-PLC.md)).
+The library `plzo rr` compresses a `.plpc` with ([FORMAT-PLC.md](../../doc/FORMAT-PLC.md)).
 
 | | |
 |---|---|
@@ -25,7 +25,7 @@ few C functions lz6 calls (allocation, `mem*`, `qsort`, `log2`, the stack
 probe) are given by `pas/plzolz6.pas`; lz6 is built there with
 `-DLZ6SEQ_NO_DYNAMIC_BMI2` (no run-time CPU dispatch).
 
-`make cli NOLZ6=1` leaves it out: the command then has no `pc`, and says so
+`make cli NOLZ6=1` leaves it out: the command then has no `rr`, and says so
 for a `.plc`. `plzo --version` says which (`lz6:`).
 
 ## Updating

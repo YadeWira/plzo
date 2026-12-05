@@ -70,8 +70,8 @@ PLZO_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 CLI_UNITS := $(wildcard pas/*.pas pas/*.inc)
 # the assembly LZO1X decoder of this machine goes in too (PLZO_ASM; NOASM=1: not)
 CLI_ASM := $(if $(ASMOBJ),-dPLZO_ASM -Fo$(BUILD))
-# pc's lz6 (vendor/lz6, C, MIT): its objects go in too (PLZO_LZ6; NOLZ6=1: not,
-# and pc says so)
+# rr's lz6 (vendor/lz6, C, MIT): its objects go in too (PLZO_LZ6; NOLZ6=1: not,
+# and rr says so)
 LZ6DIR  := vendor/lz6/lib
 LZ6SRC  := $(LZ6DIR)/lz6.c $(LZ6DIR)/lz6hc.c $(LZ6DIR)/lz6frame.c $(LZ6DIR)/xxhash.c \
            $(LZ6DIR)/entropy/lz6seq.c $(LZ6DIR)/entropy/lz6fse.c $(LZ6DIR)/entropy/lz6huf.c

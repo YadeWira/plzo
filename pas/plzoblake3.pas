@@ -8,7 +8,7 @@
   chunk boundaries).
 
   Taken unchanged from PJA (github.com/YadeWira/PJA, pas/pjablake3.pas at
-  a16e55f; MIT, the same author) for .plr files (doc/FORMAT-PLR.md); only the
+  a16e55f; MIT, the same author) for .plpc files (doc/FORMAT-PLPC.md); only the
   unit's name and its include differ. }
 unit plzoblake3;
 

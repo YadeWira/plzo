@@ -26,7 +26,7 @@ and their sources were not consulted while writing it.
 ## Code that is not plzo's
 
 `vendor/lz6/` is lz6 2.1.0 (MIT, same author), unchanged, which the
-command's `pc` links ([vendor/lz6/VENDOR.md](../vendor/lz6/VENDOR.md)). It
+command's `rr` links ([vendor/lz6/VENDOR.md](../vendor/lz6/VENDOR.md)). It
 is a compressor of its own, unrelated to LZO, and contains no LZO code.
 
 ## Verification status

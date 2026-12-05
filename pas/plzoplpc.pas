@@ -1,67 +1,67 @@
-{ .plr: an lzop file with its LZO blocks undone, rebuilt byte for byte
-  (doc/FORMAT-PLR.md). The body is the stream of zpaq-std's -sa codec
+{ .plpc: an lzop file with its LZO blocks undone, rebuilt byte for byte
+  (doc/FORMAT-PLPC.md). The body is the stream of zpaq-std's -sa codec
   lzop0 (doc/FORMAT-SA.md, c/plzo_sa.c), between a magic and a trailer
   with the original's size and BLAKE3-128.
 
-    PlrEncode  r: reads an lzop file and writes its .plr. A block is undone
+    PlpcEncode  pc: reads an lzop file and writes its .plpc. A block is undone
                only when plzo recompresses its data to exactly its bytes;
                everything else is kept as it is (RAW records)
-    PlrDecode  x, t: rebuilds the original, then checks its size and its
+    PlpcDecode  x, t: rebuilds the original, then checks its size and its
                BLAKE3 against the trailer
-    PlrScan    list, info: the records, without recompressing
+    PlpcScan    list, info: the records, without recompressing
 
   All three stream, in bounded memory (one lzop block and its headers).
   SPDX-License-Identifier: MIT }
-unit plzoplr;
+unit plzoplpc;
 
 {$I plzocli.inc}
-{$ifopt R-}{$fatal plzoplr: range checks ($R+) are mandatory}{$endif}
-{$ifopt Q-}{$fatal plzoplr: overflow checks ($Q+) are mandatory}{$endif}
+{$ifopt R-}{$fatal plzoplpc: range checks ($R+) are mandatory}{$endif}
+{$ifopt Q-}{$fatal plzoplpc: overflow checks ($Q+) are mandatory}{$endif}
 
 interface
 
 uses SysUtils, Classes, plzo, plzoblake3;
 
 const
-  PLR_MAGIC: array[0..7] of Byte = ($89, Ord('P'), Ord('L'), Ord('R'), $0d, $0a, $1a, $0a);
-  PLR_VERSION = 0;
+  PLPC_MAGIC: array[0..7] of Byte = ($89, Ord('P'), Ord('L'), Ord('P'), $0d, $0a, $1a, $0a);
+  PLPC_VERSION = 0;
   { the header: magic, version, then the body's "PZ" 0 1 }
-  PLR_HEAD = 8 + 1 + 4;
-  PLR_TRAILER = 8 + 16;
+  PLPC_HEAD = 8 + 1 + 4;
+  PLPC_TRAILER = 8 + 16;
 
-  PLR_OK = 0;
-  PLR_E_CORRUPT = -1;   { not a .plr, or damaged }
-  PLR_E_READ = -2;
-  PLR_E_WRITE = -3;     { the output refused a write }
-  PLR_E_NOMEM = -4;
-  PLR_E_NOTLZOP = -5;   { r: the input is not an lzop file }
+  PLPC_OK = 0;
+  PLPC_E_CORRUPT = -1;   { not a .plpc, or damaged }
+  PLPC_E_READ = -2;
+  PLPC_E_WRITE = -3;     { the output refused a write }
+  PLPC_E_NOMEM = -4;
+  PLPC_E_NOTLZOP = -5;   { pc: the input is not an lzop file }
 
 type
-  TPlrStats = record
+  TPlpcStats = record
     inSize, outSize: QWord;
     members: QWord;
     blocks: QWord;        { the compressed blocks of the lzop file }
     rebuilt: QWord;       { those undone (BLOCK records) }
-    undoneSize: QWord;    { their data, as the .plr holds it }
+    undoneSize: QWord;    { their data, as the .plpc holds it }
     rawSize: QWord;       { bytes kept as they are (RAW records) }
     origSize: QWord;      { the original's size (from the trailer: x, t, list) }
     hash: THash16;        { and its BLAKE3-128 }
     firstHeader: TBytes;  { the first member's header, verbatim (lzop) }
   end;
 
-function IsPlr(s: TStream): Boolean;
+function IsPlpc(s: TStream): Boolean;
 
-{ r: inS is an lzop file from its start. PLR_E_NOTLZOP if it does not
+{ pc: inS is an lzop file from its start. PLPC_E_NOTLZOP if it does not
   begin with an lzop header plzo reads. }
-function PlrEncode(inS, outS: TStream; out st: TPlrStats): Integer;
+function PlpcEncode(inS, outS: TStream; out st: TPlpcStats): Integer;
 
-{ x, t: inS a .plr from its start; outS gets the original. err: the words
+{ x, t: inS a .plpc from its start; outS gets the original. err: the words
   for a failure. }
-function PlrDecode(inS, outS: TStream; out st: TPlrStats; out err: string): Integer;
+function PlpcDecode(inS, outS: TStream; out st: TPlpcStats; out err: string): Integer;
 
 { list, info: the records and the trailer, nothing recompressed. errAt:
   where a damaged one stops. }
-function PlrScan(inS: TStream; out st: TPlrStats; out err: string; out errAt: Int64): Integer;
+function PlpcScan(inS: TStream; out st: TPlpcStats; out err: string; out errAt: Int64): Integer;
 
 function HashHex(const h: THash16): string;
 
@@ -75,13 +75,13 @@ const
   BUF_SIZE = 1 shl 20;      { holds a member header, or a block and its headers }
 
 type
-  EPlrStop = class(Exception)
+  EPlpcStop = class(Exception)
   public
     code: Integer;
     constructor Make(c: Integer; const msg: string);
   end;
 
-constructor EPlrStop.Make(c: Integer; const msg: string);
+constructor EPlpcStop.Make(c: Integer; const msg: string);
 begin
   inherited Create(msg);
   code := c;
@@ -104,7 +104,7 @@ type
     eof: Boolean;
     total: QWord;               { bytes read from s }
     consumed: QWord;            { bytes the parser took }
-    hashIn: Boolean;            { r: the original goes through the hash as it is read }
+    hashIn: Boolean;            { pc: the original goes through the hash as it is read }
     h: TBlake3;
   end;
 
@@ -130,7 +130,7 @@ begin
         k := b.s.Read(b.buf[b.len], Length(b.buf) - b.len);
       except
         on e: EOutOfMemory do raise;
-        on e: Exception do raise EPlrStop.Make(PLR_E_READ, 'could not read it: ' + e.Message);
+        on e: Exception do raise EPlpcStop.Make(PLPC_E_READ, 'could not read it: ' + e.Message);
       end;
       if k <= 0 then b.eof := True
       else begin
@@ -166,7 +166,7 @@ procedure OutPut(var o: TOut; p: PByte; n: SizeInt);
 begin
   if n <= 0 then Exit;
   if o.s <> nil then
-    if o.s.Write(p^, n) <> n then raise EPlrStop.Make(PLR_E_WRITE, 'could not write it');
+    if o.s.Write(p^, n) <> n then raise EPlpcStop.Make(PLPC_E_WRITE, 'could not write it');
   if o.hashOut then o.h.Update(p^, n);
   Inc(o.count, n);
 end;
@@ -258,17 +258,17 @@ begin
   end;
 end;
 
-function IsPlr(s: TStream): Boolean;
+function IsPlpc(s: TStream): Boolean;
 var m: array[0..7] of Byte; p: Int64;
 begin
   p := s.Position;
-  Result := (s.Read(m, 8) = 8) and CompareMem(@m[0], @PLR_MAGIC[0], 8);
+  Result := (s.Read(m, 8) = 8) and CompareMem(@m[0], @PLPC_MAGIC[0], 8);
   s.Position := p;
 end;
 
 { ---------- r ---------- }
 
-function PlrEncode(inS, outS: TStream; out st: TPlrStats): Integer;
+function PlpcEncode(inS, outS: TStream; out st: TPlpcStats): Integer;
 var ib: TInBuf; o: TOut; raw, ud, re: array of Byte; rawLen: SizeInt;
     avail, hl, hdr, nck, nckD, nckC: SizeInt; method, level: Byte; flags, ulen, clen: LongWord;
     dl, rl: SizeUInt; cover, restRaw, first: Boolean; hash: THash16;
@@ -295,7 +295,7 @@ var ib: TInBuf; o: TOut; raw, ud, re: array of Byte; rawLen: SizeInt;
   end;
 
 begin
-  st := Default(TPlrStats);
+  st := Default(TPlpcStats);
   raw := nil; ud := nil; re := nil;
   IbInit(ib, inS, True);
   o := Default(TOut); o.s := outS;
@@ -305,8 +305,8 @@ begin
       rawLen := 0;
       avail := IbFill(ib, HDR_MAX);
       if LzopHeaderLen(IbPtr(ib), avail, method, level, flags) = 0 then
-        raise EPlrStop.Make(PLR_E_NOTLZOP, 'not an lzop file');
-      OutPut(o, @PLR_MAGIC[0], 8); Out8(o, PLR_VERSION);
+        raise EPlpcStop.Make(PLPC_E_NOTLZOP, 'not an lzop file');
+      OutPut(o, @PLPC_MAGIC[0], 8); Out8(o, PLPC_VERSION);
       Out8(o, Ord('P')); Out8(o, Ord('Z')); Out8(o, 0); Out8(o, 1);
       restRaw := False; first := True;
       while not restRaw do begin
@@ -366,10 +366,10 @@ begin
       OutLE(o, ib.total, 8); OutPut(o, @hash[0], 16);
       st.inSize := ib.total; st.outSize := o.count;
       st.origSize := ib.total; st.hash := hash;
-      Result := PLR_OK;
+      Result := PLPC_OK;
     except
-      on e: EPlrStop do Result := e.code;
-      on e: EOutOfMemory do Result := PLR_E_NOMEM;
+      on e: EPlpcStop do Result := e.code;
+      on e: EOutOfMemory do Result := PLPC_E_NOMEM;
     end;
   finally
     raw := nil; ud := nil; re := nil;
@@ -378,9 +378,9 @@ end;
 
 { ---------- x, t, list, info ---------- }
 
-{ the records of a .plr; rebuild: x and t (outp gets the original), or
+{ the records of a .plpc; rebuild: x and t (outp gets the original), or
   list and info (nothing recompressed, nothing written) }
-function Walk(inS, outS: TStream; rebuild: Boolean; out st: TPlrStats; out err: string;
+function Walk(inS, outS: TStream; rebuild: Boolean; out st: TPlpcStats; out err: string;
   out errAt: Int64): Integer;
 var ib: TInBuf; o: TOut; re: array of Byte; avail, hl, k: SizeInt; tag, method, level, nck: Byte;
     flags, ulen: LongWord; n: QWord; rl: SizeUInt; h8: array[0..7] of Byte; got: THash16; haveMember: Boolean;
@@ -388,7 +388,7 @@ var ib: TInBuf; o: TOut; re: array of Byte; avail, hl, k: SizeInt; tag, method, 
   procedure Bad(const why: string);
   begin
     errAt := ib.consumed;
-    raise EPlrStop.Make(PLR_E_CORRUPT, why);
+    raise EPlpcStop.Make(PLPC_E_CORRUPT, why);
   end;
 
   procedure Need(k: SizeInt; const what: string);
@@ -397,7 +397,7 @@ var ib: TInBuf; o: TOut; re: array of Byte; avail, hl, k: SizeInt; tag, method, 
   end;
 
 begin
-  st := Default(TPlrStats); err := ''; errAt := -1;
+  st := Default(TPlpcStats); err := ''; errAt := -1;
   re := nil;
   IbInit(ib, inS, False);
   o := Default(TOut); o.s := outS; o.hashOut := rebuild;
@@ -406,14 +406,14 @@ begin
   try
     try
       if rebuild then SetLength(re, PlzoCompressBound(LZOP_BLOCK));
-      avail := IbFill(ib, PLR_HEAD);
-      if (avail < 8) or not CompareMem(IbPtr(ib), @PLR_MAGIC[0], 8) then Bad('not a .plr file');
-      if (avail < PLR_HEAD) then Bad('cut short in its header');
-      if IbPtr(ib)[8] <> PLR_VERSION then
-        Bad('a .plr of version ' + IntToStr(IbPtr(ib)[8]) + ', which this plzo does not read');
+      avail := IbFill(ib, PLPC_HEAD);
+      if (avail < 8) or not CompareMem(IbPtr(ib), @PLPC_MAGIC[0], 8) then Bad('not a .plpc file');
+      if (avail < PLPC_HEAD) then Bad('cut short in its header');
+      if IbPtr(ib)[8] <> PLPC_VERSION then
+        Bad('a .plpc of version ' + IntToStr(IbPtr(ib)[8]) + ', which this plzo does not read');
       if (IbPtr(ib)[9] <> Ord('P')) or (IbPtr(ib)[10] <> Ord('Z')) or (IbPtr(ib)[11] <> 0) or (IbPtr(ib)[12] <> 1) then
         Bad('damaged header');
-      IbSkip(ib, PLR_HEAD);
+      IbSkip(ib, PLPC_HEAD);
       repeat
         Need(1, 'its records');
         tag := IbPtr(ib)^;
@@ -471,29 +471,29 @@ begin
           Bad('damaged: an unknown record (' + IntToStr(tag) + ')');
         end;
       until False;
-      Need(PLR_TRAILER, 'its trailer');
+      Need(PLPC_TRAILER, 'its trailer');
       st.origSize := Le(IbPtr(ib), 8);
       Move((IbPtr(ib) + 8)^, st.hash[0], 16);
-      IbSkip(ib, PLR_TRAILER);
+      IbSkip(ib, PLPC_TRAILER);
       if IbFill(ib, 1) > 0 then Bad('bytes after its end');
       st.inSize := ib.consumed;
       st.outSize := o.count;
       if rebuild then begin
         if o.count <> st.origSize then begin
           errAt := -1;
-          raise EPlrStop.Make(PLR_E_CORRUPT, 'it rebuilds ' + IntToStr(o.count) + ' B, not the ' +
+          raise EPlpcStop.Make(PLPC_E_CORRUPT, 'it rebuilds ' + IntToStr(o.count) + ' B, not the ' +
                 IntToStr(st.origSize) + ' B its trailer says');
         end;
         got := o.h.Final;
         if not CompareMem(@got[0], @st.hash[0], 16) then begin
           errAt := -1;
-          raise EPlrStop.Make(PLR_E_CORRUPT, 'what it rebuilds does not match its BLAKE3');
+          raise EPlpcStop.Make(PLPC_E_CORRUPT, 'what it rebuilds does not match its BLAKE3');
         end;
       end;
-      Result := PLR_OK;
+      Result := PLPC_OK;
     except
-      on e: EPlrStop do begin Result := e.code; err := e.Message; end;
-      on e: EOutOfMemory do begin Result := PLR_E_NOMEM; err := 'out of memory'; end;
+      on e: EPlpcStop do begin Result := e.code; err := e.Message; end;
+      on e: EOutOfMemory do begin Result := PLPC_E_NOMEM; err := 'out of memory'; end;
     end;
   finally
     re := nil;
@@ -502,14 +502,14 @@ begin
   end;
 end;
 
-function PlrDecode(inS, outS: TStream; out st: TPlrStats; out err: string): Integer;
+function PlpcDecode(inS, outS: TStream; out st: TPlpcStats; out err: string): Integer;
 var at: Int64;
 begin
   Result := Walk(inS, outS, True, st, err, at);
-  if (Result = PLR_E_CORRUPT) and (at >= 0) then err := err + ' (at byte ' + IntToStr(at) + ')';
+  if (Result = PLPC_E_CORRUPT) and (at >= 0) then err := err + ' (at byte ' + IntToStr(at) + ')';
 end;
 
-function PlrScan(inS: TStream; out st: TPlrStats; out err: string; out errAt: Int64): Integer;
+function PlpcScan(inS: TStream; out st: TPlpcStats; out err: string; out errAt: Int64): Integer;
 begin
   Result := Walk(inS, nil, False, st, err, errAt);
 end;

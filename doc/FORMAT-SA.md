@@ -8,7 +8,7 @@ Extraction rebuilds the file byte for byte: either plzo's native code
 PCOMP (`plugins/zpaqstd/sa/plzo_sa.zl`).
 
 The same stream, between a magic and a trailer with the original's size and
-BLAKE3, is the body of the `.plr` file of `plzo r` ([FORMAT-PLR.md](FORMAT-PLR.md)).
+BLAKE3, is the body of the `.plpc` file of `plzo pc` ([FORMAT-PLPC.md](FORMAT-PLPC.md)).
 
 **This format is not frozen.** The codec name carries its version (`lzop0`);
 a change makes a new name, and what has been written keeps being read.

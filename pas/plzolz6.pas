@@ -1,4 +1,4 @@
-{ lz6 frames, for pc (doc/FORMAT-PLC.md): the binding of the vendored lz6
+{ lz6 frames, for rr (doc/FORMAT-PLC.md): the binding of the vendored lz6
   library (vendor/lz6, C, MIT, built by make cli into build/lz6/) and two
   streams over it.
 
@@ -493,9 +493,9 @@ function TLz6Reader.Complete: Boolean;
 var b: Byte;
 begin
   { the content must end where its reader stopped }
-  if (failure = '') and (fOutPos < fOutLen) then failure := 'the lz6 frame holds more than the .plr inside it';
+  if (failure = '') and (fOutPos < fOutLen) then failure := 'the lz6 frame holds more than the .plpc inside it';
   while (failure = '') and not fEnded do
-    if Refill then failure := 'the lz6 frame holds more than the .plr inside it'
+    if Refill then failure := 'the lz6 frame holds more than the .plpc inside it'
     else if not fEnded and (failure = '') then failure := 'the lz6 frame is cut short';
   if (failure = '') and ((fInPos < fInLen) or (not fSrcEof and (fSrc.Read(b, 1) = 1))) then
     failure := 'bytes after the lz6 frame';
