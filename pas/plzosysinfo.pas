@@ -10,7 +10,7 @@ unit plzosysinfo;
 
 interface
 
-uses SysUtils, plzoinfo, plzo1x, plzolz6;
+uses SysUtils, plzoinfo, plzo1x, plzolz6, plzocm;
 
 const
   PLZO_VERSION = '0.2.0';
@@ -28,6 +28,9 @@ function TargetName: string;
 function FpcVersion: string;
 function CpuName: string;
 function CpuFeatures: string;
+{ AVX2 (with the system saving its registers), BMI2 and POPCNT: what the
+  AVX2 copy of lzocm is built for (plzocm) }
+function HasAvx2Bmi2Popcnt: Boolean;
 function SystemName: string;
 { the processors this process may use, and the threads by default (up to 8) }
 function DefaultThreads: Integer;
@@ -96,6 +99,19 @@ begin
   if XGetBv0 and 6 <> 6 then Exit;
   CpuId(7, 0, a, b, c, d);
   Result := b and (1 shl 5) <> 0;
+  {$endif}
+end;
+
+function HasAvx2Bmi2Popcnt: Boolean;
+{$ifdef CPUX86_64} var a, b, c, d: LongWord; {$endif}
+begin
+  Result := False;
+  {$ifdef CPUX86_64}
+  if not HasAvx2 then Exit;
+  CpuId(1, 0, a, b, c, d);
+  if c and (1 shl 23) = 0 then Exit;
+  CpuId(7, 0, a, b, c, d);
+  Result := b and (1 shl 8) <> 0;
   {$endif}
 end;
 
@@ -219,7 +235,9 @@ begin
   n.Str('commit', BuildCommit);
   n.Str('built', BuildDate);
   n.Str('fpc', FpcVersion);
-  if Lz6Built then n.Str('c_compiler', 'lz6 ' + LZ6_VENDORED + ' only (vendor/lz6, for rr)')
+  if Lz6Built and CmBuilt then n.Str('c_compiler', 'lz6 ' + LZ6_VENDORED + ' (vendor/lz6, for rr) and lzocm (c/plzo_cm.c, for r) only')
+  else if Lz6Built then n.Str('c_compiler', 'lz6 ' + LZ6_VENDORED + ' only (vendor/lz6, for rr)')
+  else if CmBuilt then n.Str('c_compiler', 'lzocm only (c/plzo_cm.c, for r)')
   else n.Str('c_compiler', 'none (Pascal only)');
   n.Str('target', TargetName);
   n.Str('system', SystemName);
@@ -231,6 +249,9 @@ begin
   else n.Str('asm_decoder', 'LZO1X, ' + LZO1X_ASM);
   if Lz6Built then n.Str('lz6', LZ6_VENDORED + ' (rr, levels ' + IntToStr(LZ6_LEVEL_MIN) + ' .. ' + IntToStr(LZ6_LEVEL_MAX) + ')')
   else n.Str('lz6', 'none (built with NOLZ6=1: no rr)');
+  if CmBuilt then
+    n.Str('cm', 'lzocm (r, levels ' + IntToStr(CM_LEVEL_MIN) + ' .. ' + IntToStr(CM_LEVEL_MAX) + '; path ' + CmPath + ')')
+  else n.Str('cm', 'none (built with NOCM=1: no r)');
   n.Num('processors', CpuCount);
   n.Num('default_threads', DefaultThreads);
 end;

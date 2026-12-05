@@ -3,7 +3,8 @@
 **plzo** (Pascal LZO): an MIT-licensed reimplementation of **LZO**, in
 FreePascal and C, with some x86-64 and AArch64 assembly; no outside
 libraries (the command's `rr` builds in [lz6](https://github.com/YadeWira/lz6),
-by the same author, from `vendor/`). It
+by the same author, from `vendor/`, and its `r` lzocm, plzo's own
+context-mixing recompressor of lzop files, `c/plzo_cm.c`). It
 reads and writes all nine LZO formats, and its compressors write **the same bytes as
 LZO 2.10**: programs that keep LZO streams and rebuild them by recompressing
 (precompressors such as [ytool](https://github.com/YadeWira/ytool),
@@ -22,17 +23,19 @@ plzo pc file.lzo     # -> file.lzo.plpc: its LZO blocks undone, for an archiver
 plzo x file.lzo.plpc # -> file.lzo, byte for byte, its BLAKE3 verified
 plzo rr file.lzo     # -> file.lzo.plc: the .plpc compressed by lz6 (-1 .. -13)
 plzo x file.lzo.plc  # -> file.lzo, byte for byte
+plzo r file.lzo      # -> file.lzo.plr: the .lzo compressed as it is by lzocm (-1 .. -5)
+plzo x file.lzo.plr  # -> file.lzo, byte for byte, its BLAKE3 verified
 ```
 
 Nothing is written under an output's name unless it verified: `a`
 decompresses what it wrote and compares it with the input, `x` checks every
 checksum of the `.lzo` before the output takes its name, `pc` rebuilds the
 `.lzo` from its `.plpc` and compares it before writing (`rr` through its lz6
-frame too), and all write to a
+frame too, `r` by decoding its stream), and all write to a
 temporary that is flushed to the disk and renamed ([doc/CLI.md](doc/CLI.md)).
 
 LZO's formats are LZO's and do not change; a compressor that is byte-exact
-stays byte-exact; plzo's own formats (`.plpc`, `.plc`, the 7-Zip coder, the `-sa` codec)
+stays byte-exact; plzo's own formats (`.plpc`, `.plc`, `.plr`, the 7-Zip coder, the `-sa` codec)
 are experimental until a 0.9.x ([doc/STABILITY.md](doc/STABILITY.md)).
 
 LZO 2.10 (2017) is GPL-2.0. plzo contains none of its code: every format
@@ -129,6 +132,24 @@ by `lzop -3` (14,005,619 B) gives 6,434,414 B at `rr -5` (2.7 s) and
 and 8,578,990 B. `xz -9` on their `.plpc` still does better (5,447,768 and
 7,407,208 B): lz6 is the fast one to decompress (~0.5 s for either).
 
+`plzo r` compresses the `.lzo` as it is, with lzocm: a context-mixing model
+of the LZO1X stream itself (a match's offset coded as its first bytes and
+the rank of its source), 5 levels, symmetric (`x` takes as long as `r
+--no-verify`), in a `.plr` ([doc/FORMAT-PLR.md](doc/FORMAT-PLR.md)). The
+same two tars, one file, the encode alone (`r` checks by decoding after it,
+which doubles its time unless `--no-verify`):
+
+| | what it does | text `.lzo` 14,005,619 B | binaries `.lzo` 18,481,455 B | `x` | memory |
+|---|---|---|---|---|---|
+| `pc` | LZO blocks undone, for an archiver | `.plpc` 48,001,937 B, 0.5 s | `.plpc` 48,001,937 B, 0.6 s | 0.4 s | ~25 MB |
+| `rr -9` | the `.plpc` by lz6 | 5,924,250 B, 14 s | 8,578,990 B, 11 s | ~0.5 s | 450-510 MB |
+| `r -1` | the `.lzo` by lzocm | 7,034,431 B, 6 s | 10,929,683 B, 9 s | as `r` | 80-85 MB |
+| `r -3` (default) | | 5,535,491 B, 40 s | 7,829,339 B, 48 s | as `r` | 170-175 MB |
+| `r -5` | | 4,204,254 B, 179 s | 6,411,639 B, 210 s | as `r` | 600 MB |
+
+`r` is the smallest and the slowest both ways (0.1 to 2 MB/s); `rr` the
+fast one to decompress; `pc` leaves the compression to an archiver.
+
 In zpaq-std, `-sa` with plzo's `lzop0` codec stores lzop files with their
 LZO blocks undone, modelled by zpaq's context mixing and rebuilt byte for
 byte at extraction. A mixed folder of 60 files (40 `.lzo` made by lzop
@@ -180,7 +201,7 @@ Formats: [FORMAT-1-1A-2A.md](doc/FORMAT-1-1A-2A.md),
 [FORMAT-1B-1C-1F.md](doc/FORMAT-1B-1C-1F.md),
 [FORMAT-LZOP.md](doc/FORMAT-LZOP.md), [FORMAT-7Z.md](doc/FORMAT-7Z.md),
 [FORMAT-SA.md](doc/FORMAT-SA.md), [FORMAT-PLPC.md](doc/FORMAT-PLPC.md),
-[FORMAT-PLC.md](doc/FORMAT-PLC.md). Compressors:
+[FORMAT-PLC.md](doc/FORMAT-PLC.md), [FORMAT-PLR.md](doc/FORMAT-PLR.md). Compressors:
 [COMPRESSOR-1X-999.md](doc/COMPRESSOR-1X-999.md),
 [COMPRESSOR-1C-2A.md](doc/COMPRESSOR-1C-2A.md),
 [COMPRESSOR-1B-1C.md](doc/COMPRESSOR-1B-1C.md),
@@ -191,8 +212,9 @@ Formats: [FORMAT-1-1A-2A.md](doc/FORMAT-1-1A-2A.md),
 
 ```sh
 make                          # the C library: build/libplzo.a, libplzo.so, liblzo2.so.2
-make cli                      # build/plzo (FreePascal 3.2.2, and a C compiler for lz6:
-                              # NOLZ6=1 builds it without rr); make test-cli
+make cli                      # build/plzo (FreePascal 3.2.2, and a C compiler for lz6
+                              # and lzocm: NOLZ6=1 builds it without rr, NOCM=1 without r);
+                              # make test-cli
 make 7z                       # build/plzo7z.so; make test-7z
 plugins/zpaqstd/build.sh      # build/zpaqstd/plzo.so
 python3 tests/test_compat.py  # against the system liblzo2, loaded at run time only

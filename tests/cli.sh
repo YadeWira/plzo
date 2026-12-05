@@ -1,6 +1,6 @@
 #!/bin/bash
 # The plzo command, from the outside (after PJA's pas/tests/cli.sh, MIT):
-# round trips, lzop compatibility, pc and .plpc, rr and .plc, existing outputs, links, damage, a write
+# round trips, lzop compatibility, pc and .plpc, rr and .plc, r and .plr, existing outputs, links, damage, a write
 # cut short, every usage error; t, info, report and its privacy, bench,
 # selftest, --stats and --json.
 #
@@ -313,6 +313,71 @@ else
   echo "  (this build has no lz6: rr skipped)"
 fi
 
+echo "--- r and .plr"
+mkdir -p "$W/r"
+if [[ "$("$PLZO" --version)" == *"cm: lzocm"* ]]; then
+check "r at levels 1 to 5 on lzop -1/-3/-9 files: x gives back the very same .lzo" bash -c '
+  for o in -1 -3 -9; do
+    rm -rf "$W/r/lv" && "$PLZO" a -q $o "$W/in/text.txt" "$W/in/block1" -o "$W/r/lv/" || exit 1
+    for l in -1 -2 -3 -4 -5; do
+      "$PLZO" r -q -f $l "$W"/r/lv/*.lzo && rm -rf "$W/r/lv/x" && mkdir "$W/r/lv/x" &&
+      "$PLZO" x -q "$W"/r/lv/*.plr -o "$W/r/lv/x/" || exit 1
+      for f in text.txt block1; do cmp -s "$W/r/lv/$f.lzo" "$W/r/lv/x/$f.lzo" || exit 1; done
+    done
+  done'
+if [ "$HAVE_LZOP" = 1 ]; then
+  check "  lzop 1.04's own files (-1 -3 -9), and one of stored blocks: r and x give them back" bash -c "
+    for l in 1 3 9; do '$LZOP_BIN' -q -\$l -f -o '$W/r/lz\$l.lzo' '$W/in/text.txt' && '$PLZO' r -q -f -1 '$W/r/lz\$l.lzo' &&
+      '$PLZO' x -q -f '$W/r/lz\$l.lzo.plr' -o '$W/r/back\$l.lzo' && cmp -s '$W/r/lz\$l.lzo' '$W/r/back\$l.lzo' || exit 1; done &&
+    '$PLZO' r -q -f -1 '$W/lzo/random.lzo' -o '$W/r/rnd.plr' && '$PLZO' x -q -f '$W/r/rnd.plr' -o '$W/r/rnd.lzo' && cmp -s '$W/r/rnd.lzo' '$W/lzo/random.lzo'"
+fi
+check "  r says the sizes and the ratio; x on the .plr names x.lzo" bash -c "
+  cp '$W/lzo/text.txt.lzo' '$W/r/' && '$PLZO' r -1 '$W/r/text.txt.lzo' | grep -q 'text.txt.lzo.plr .*%' &&
+  mv '$W/r/text.txt.lzo' '$W/r/orig.lzo' && '$PLZO' x -q '$W/r/text.txt.lzo.plr' && cmp -s '$W/r/text.txt.lzo' '$W/r/orig.lzo'"
+check "  the .plr is smaller than the .lzo; its header: magic, version 0, method 1, the level, sizes" bash -c "
+  [ \$(stat -c%s '$W/r/text.txt.lzo.plr') -lt \$(stat -c%s '$W/r/orig.lzo') ] &&
+  python3 -I -c 'import sys,struct
+d=open(sys.argv[1],\"rb\").read(); o=open(sys.argv[2],\"rb\").read()
+assert d[:12]==b\"\\x89PLR\\r\\n\\x1a\\n\\x00\\x01\\x01\\x00\"
+n,sn=struct.unpack(\"<QQ\",d[12:28]); assert n==len(o) and sn==len(d)-44' '$W/r/text.txt.lzo.plr' '$W/r/orig.lzo'"
+check "  t, list and info read a .plr" bash -c "
+  '$PLZO' t '$W/r/text.txt.lzo.plr' | grep -q 'BLAKE3 verified' && '$PLZO' list '$W/r/text.txt.lzo.plr' | grep -q 'lzocm -1' &&
+  '$PLZO' info '$W/r/text.txt.lzo.plr' | grep -q 'format: plr' && '$PLZO' info '$W/r/text.txt.lzo.plr' | grep -q 'rebuilds it'"
+check "  --no-verify and -th 4: the same .plr; the default level is -3" bash -c "
+  '$PLZO' r -q --no-verify -th 4 '$W/r/orig.lzo' '$W/lzo/block1.lzo' -o '$W/r/nv/' && '$PLZO' r -q -3 '$W/r/orig.lzo' -o '$W/r/v.plr' &&
+  cmp -s '$W/r/nv/orig.lzo.plr' '$W/r/v.plr' && [ \$(od -An -tu1 -j10 -N1 '$W/r/v.plr') -eq 3 ]"
+check "  --json: lzo_size, plr_size, level, ratio_percent" bash -c "
+  '$PLZO' r -n --json -2 '$W/r/orig.lzo' | head -1 | python3 -I -c 'import json,sys; o=json.load(sys.stdin); assert o[\"plr_size\"]<o[\"lzo_size\"] and o[\"level\"]==2 and 0<o[\"ratio_percent\"]<100 and o[\"ok\"]'"
+check "  --stats: the check after the encode" bash -c "
+  '$PLZO' r -n -1 --stats '$W/r/orig.lzo' | grep -q 'wait for the check .*verify .* beside it'"
+check "r refuses what is not a .lzo, a .plpc, a .plc, a .plr, and an existing output: rc 1" bash -c "
+  '$PLZO' pc -q '$W/r/orig.lzo' -o '$W/r/orig.plpc' &&
+  [ \$(rc '$PLZO' r '$W/in/text.txt') -eq 1 ] && [ ! -e '$W/in/text.txt.plr' ] &&
+  [ \$(rc '$PLZO' r '$W/r/orig.plpc') -eq 1 ] && [ \$(rc '$PLZO' r '$W/r/v.plr') -eq 1 ] &&
+  { [[ \"\$('$PLZO' --version)\" != *'lz6: 2'* ]] || { '$PLZO' rr -q '$W/r/orig.lzo' -o '$W/r/orig.plc' && [ \$(rc '$PLZO' r '$W/r/orig.plc') -eq 1 ]; }; } &&
+  [ \$(rc '$PLZO' r '$W/r/orig.lzo' -o '$W/r/v.plr') -eq 1 ] && [ \$(rc '$PLZO' pc '$W/r/v.plr') -eq 1 ]"
+python3 -I -c "
+import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[len(d) // 2] ^= 8; open(sys.argv[2], 'wb').write(d)" "$W/r/v.plr" "$W/r/bad.lzo.plr"
+python3 -I -c "
+import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[30] ^= 1; open(sys.argv[2], 'wb').write(d)" "$W/r/v.plr" "$W/r/badhash.lzo.plr"
+head -c 300 "$W/r/v.plr" > "$W/r/cut.lzo.plr"
+{ cat "$W/r/v.plr"; printf x; } > "$W/r/more.lzo.plr"
+check "a damaged .plr: x rc 1, nothing written; t FAILED" bash -c "
+  [ \$(rc '$PLZO' x '$W/r/bad.lzo.plr') -eq 1 ] && [ ! -e '$W/r/bad.lzo' ] && '$PLZO' t '$W/r/bad.lzo.plr' 2>&1 | grep -q FAILED &&
+  '$PLZO' t '$W/r/badhash.lzo.plr' 2>&1 | grep -q 'BLAKE3' && [ \$(rc '$PLZO' x '$W/r/badhash.lzo.plr') -eq 1 ] && [ ! -e '$W/r/badhash.lzo' ]"
+check "  cut short, or bytes after its end: rc 1, nothing written" bash -c "
+  '$PLZO' x '$W/r/cut.lzo.plr' 2>&1 | grep -q 'cut short' && [ ! -e '$W/r/cut.lzo' ] &&
+  '$PLZO' x '$W/r/more.lzo.plr' 2>&1 | grep -q 'bytes after' && [ ! -e '$W/r/more.lzo' ]"
+check "  --max-output below the .lzo: rc 1 before decoding" bash -c "
+  '$PLZO' t --max-output=1K '$W/r/v.plr' 2>&1 | grep -q 'larger than --max-output' &&
+  '$PLZO' x --max-output=1K '$W/r/v.plr' -o '$W/r/mo.lzo' 2>&1 | grep -q 'larger than --max-output' && [ ! -e '$W/r/mo.lzo' ]"
+check "short of memory (ulimit -v): r and t say out of memory, rc 1 (not a bug)" bash -c "
+  out=\$( (ulimit -v 300000; '$PLZO' r -1 -f '$W/r/orig.lzo' -o '$W/r/oom.plr') 2>&1 ); [ \$? -eq 1 ] && [[ \$out == *'out of memory'* ]] &&
+  [ ! -e '$W/r/oom.plr' ] && out=\$( (ulimit -v 300000; '$PLZO' t '$W/r/v.plr') 2>&1 ); [ \$? -eq 1 ] && [[ \$out == *'out of memory'* ]]"
+else
+  echo "  (this build has no lzocm: r skipped)"
+fi
+
 echo "--- usage errors: exit 2, nothing written"
 u() { local what=$1; shift; check "$what" bash -c "[ \$(rc \"\$@\") -eq 2 ]" _ "$@"; }
 u "no arguments" "$PLZO"
@@ -322,6 +387,10 @@ u "pc with --max-output" "$PLZO" pc --max-output=1M "$W/lzo/one.lzo"
 u "rr with level 0" "$PLZO" rr -0 "$W/lzo/one.lzo"
 u "rr with level 16" "$PLZO" rr -16 "$W/lzo/one.lzo"
 u "rr with --crc32" "$PLZO" rr --crc32 "$W/lzo/one.lzo"
+u "r with level 0" "$PLZO" r -0 "$W/lzo/one.lzo"
+u "r with level 6" "$PLZO" r -6 "$W/lzo/one.lzo"
+u "r with --crc32" "$PLZO" r --crc32 "$W/lzo/one.lzo"
+u "r with --max-output" "$PLZO" r --max-output=1M "$W/lzo/one.lzo"
 u "a with level 13" "$PLZO" a -13 "$W/in/one"
 u "unknown option" "$PLZO" a --bogus "$W/in/one"
 u "no input files" "$PLZO" a

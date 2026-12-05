@@ -11,16 +11,19 @@ unit plzocpu;
 interface
 
 function CpuCount: Integer;
+{ the machine's physical memory in bytes (0: not known) }
+function PhysicalMemory: QWord;
 
 implementation
 
-uses Classes {$ifdef UNIX}, ctypes{$endif};
+uses Classes {$ifdef UNIX}, ctypes{$endif} {$ifdef MSWINDOWS}, Windows{$endif};
 
 {$ifdef UNIX}
 function sysconf(name: cint): clong; cdecl; external 'c';
 {$ifdef LINUX}
 function sched_getaffinity(pid: cint; size: csize_t; mask: Pointer): cint; cdecl; external 'c';
 const SC_NPROCESSORS_ONLN = 84;
+const SC_PAGESIZE = 30; SC_PHYS_PAGES = 85;
 {$else}
 { macOS and the BSDs }
 const SC_NPROCESSORS_ONLN = 58;
@@ -46,6 +49,32 @@ begin
   Result := TThread.ProcessorCount;
   {$endif}
   if Result < 1 then Result := 1;
+end;
+
+{$ifdef MSWINDOWS}
+type
+  TMemoryStatusEx = record
+    dwLength, dwMemoryLoad: DWORD;
+    ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual,
+      ullAvailExtendedVirtual: QWord;
+  end;
+function GlobalMemoryStatusEx(var m: TMemoryStatusEx): BOOL; stdcall; external 'kernel32.dll';
+{$endif}
+
+function PhysicalMemory: QWord;
+{$ifdef LINUX} var pages, size: clong; {$endif}
+{$ifdef MSWINDOWS} var m: TMemoryStatusEx; {$endif}
+begin
+  Result := 0;
+  {$ifdef LINUX}
+  pages := sysconf(SC_PHYS_PAGES); size := sysconf(SC_PAGESIZE);
+  if (pages > 0) and (size > 0) then Result := QWord(pages) * QWord(size);
+  {$endif}
+  {$ifdef MSWINDOWS}
+  FillChar(m, SizeOf(m), 0);
+  m.dwLength := SizeOf(m);
+  if GlobalMemoryStatusEx(m) then Result := m.ullTotalPhys;
+  {$endif}
 end;
 
 end.

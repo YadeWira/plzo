@@ -9,16 +9,19 @@ a precompressor, `plzo pc` turns a `.lzo` into a `.plpc`, its LZO blocks
 undone for an archiver to compress, and `plzo x` rebuilds the `.lzo` byte
 for byte ([FORMAT-PLPC.md](FORMAT-PLPC.md)). `plzo rr` goes one step further:
 the `.plpc` compressed by lz6, a `.plc` that is smaller than the `.lzo`
-([FORMAT-PLC.md](FORMAT-PLC.md)).
+([FORMAT-PLC.md](FORMAT-PLC.md)). `plzo r` compresses the `.lzo` as it is
+with lzocm, plzo's context-mixing recompressor of lzop files: a `.plr`,
+smaller still, slow both ways ([FORMAT-PLR.md](FORMAT-PLR.md)).
 
 ```
 plzo a [options] FILE...     compress:  notes.txt -> notes.txt.lzo
 plzo pc [options] FILE...    precompress: notes.txt.lzo -> notes.txt.lzo.plpc (its blocks undone)
 plzo rr [options] FILE...    precompress + compress: notes.txt.lzo -> notes.txt.lzo.plc (its .plpc, by lz6)
+plzo r [options] FILE...     recompress: notes.txt.lzo -> notes.txt.lzo.plr (the .lzo as it is, by lzocm)
 plzo x [options] FILE...     extract:   notes.txt.lzo -> notes.txt, pack.tzo -> pack.tar,
-                                        notes.txt.lzo.plpc and notes.txt.lzo.plc -> notes.txt.lzo
-plzo list FILE...            what each .lzo, .plpc or .plc holds: original size, method, checks, stored name
-plzo t FILE...               test each .lzo, .plpc or .plc: extract and verify in memory, write nothing
+                                        notes.txt.lzo.plpc, .plc and .plr -> notes.txt.lzo
+plzo list FILE...            what each .lzo, .plpc, .plc or .plr holds: original size, method, checks, stored name
+plzo t FILE...               test each .lzo, .plpc, .plc or .plr: extract and verify in memory, write nothing
 plzo info FILE...            the structure of each file, and what plzo does with it
 plzo report [FILE]           a bug report (none of the file's contents) and a link to open an issue
 plzo bench FILE...           how fast this machine runs a, a --no-verify and x on them
@@ -30,21 +33,22 @@ plzo --version, plzo -V      the build, the compiler, the system
 |---|---|
 | `-1` .. `-9` | `a`: the level, as lzop's: `-1` LZO1X-1(15), `-2`..`-6` LZO1X-1, `-7`..`-9` LZO1X-999 at that level (default `-3`). `--fast` is `-1`, `--best` `-9`, as in lzop (in PJA `--fast` changes nothing) |
 | `-1` .. `-13` | `rr`: lz6's level (default `-9`). `-1`..`-5` take 200-280 MB and seconds; `-7`..`-13` 450-510 MB, and from `-11` on minutes for 50 MB ([FORMAT-PLC.md](FORMAT-PLC.md#levels)) |
+| `-1` .. `-5` | `r`: lzocm's level (default `-3`). `-1` ~2 MB/s, `-3` ~0.35 MB/s, `-5` ~0.1 MB/s, each way; 80 to 600 MB resident ([FORMAT-PLR.md](FORMAT-PLR.md#levels)) |
 | `--crc32` | `a`: CRC-32 instead of Adler-32, for the blocks and the header, as `lzop --crc32` |
 | `--filter=N` | `a`: lzop's byte delta filter of stride N (1..16) |
 | `-o PATH` | output name with one input; a directory if it exists or ends in `/` |
 | `--output-dir=DIR` | output directory, and nothing else |
 | `-f`, `--force` | replace an existing output, only with something that verified |
-| `-th N`, `--threads=N` (or `--threads N`) | threads (1..64); by default the processors, up to 8 (`rr`: up to 2, for its memory). They go to files, several at once, the largest first; each file's lines still come out in the order of the inputs. A file of `a` also has its check on a thread of its own (below) |
-| `--max-output=SIZE` | `x`, `t`: refuse an original above SIZE (`4G` by default, `K`/`M`/`G`, `0` = no limit). The size is the sum of the blocks' lengths, read from the block headers before anything is decoded (for a `.plpc`, the size in its trailer, after its records are walked) |
-| `--keep-corrupt` | `x`: an output that does not verify stays as `NAME.corrupt` (`.corrupt.1`... if taken; `plzo.corrupt` beside it if the name would be too long): what was decoded before the block that failed |
-| `--no-verify` | `a`, `pc`, `rr`: do not read the output back. It is the same byte for byte; its check costs a second thread, not time (see `--stats`), except at `-7`..`-9`, where `pc`'s check recompresses as `x` does |
+| `-th N`, `--threads=N` (or `--threads N`) | threads (1..64); by default the processors, up to 8 (`rr`: up to 2, for its memory; `r`: as many files as fit in half the physical memory, at lzocm's `plzo_cm_memory` and three times the largest input each). They go to files, several at once, the largest first; each file's lines still come out in the order of the inputs. A file of `a` also has its check on a thread of its own (below) |
+| `--max-output=SIZE` | `x`, `t`: refuse an original above SIZE (`4G` by default, `K`/`M`/`G`, `0` = no limit). The size is the sum of the blocks' lengths, read from the block headers before anything is decoded (for a `.plpc`, the size in its trailer, after its records are walked; for a `.plr`, the size in its header) |
+| `--keep-corrupt` | `x`: an output that does not verify stays as `NAME.corrupt` (`.corrupt.1`... if taken; `plzo.corrupt` beside it if the name would be too long): what was decoded before the block that failed. A `.plr` is decoded whole and written only once its BLAKE3 matched: there is nothing to keep |
+| `--no-verify` | `a`, `pc`, `rr`, `r`: do not read the output back. It is the same byte for byte; its check costs a second thread, not time (see `--stats`), except at `-7`..`-9`, where `pc`'s check recompresses as `x` does, and in `r`, whose check decodes the whole stream after the encode: it doubles `r`'s time |
 | `--no-sync` | `a`, `pc`, `x`, `report`, `bench`: do not wait for each output to reach the disk before it takes its name: faster on a real disk, but after a power cut an output may be empty or missing |
-| `--clean-temps` | `a`, `pc`, `rr`, `x`: delete the temporaries an interrupted run left in the directories this run writes to: only plzo's (`.plzo-tmp-PID-N`), only regular files, only older than an hour, never one whose process is alive |
+| `--clean-temps` | `a`, `pc`, `rr`, `r`, `x`: delete the temporaries an interrupted run left in the directories this run writes to: only plzo's (`.plzo-tmp-PID-N`), only regular files, only older than an hour, never one whose process is alive |
 | `-n`, `--dry-run` | do everything but write: an output that exists, or that two inputs share, or (`x`) a `.lzo` that does not verify fails as it would for real |
 | `-q`, `--quiet` | only errors (`--stats` lines still come out, under each file's name) |
-| `--stats` | `a`, `pc`, `x`, `t`: after each file where its time went, its threads and its blocks; then a line for the run |
-| `--json` | `a`, `pc`, `x`, `t`, `info`, `list`: one JSON object a line for each file, in the order of the inputs, then `{"summary": ...}`; errors still go to stderr |
+| `--stats` | `a`, `pc`, `rr`, `r`, `x`, `t`: after each file where its time went, its threads and its blocks; then a line for the run |
+| `--json` | `a`, `pc`, `rr`, `r`, `x`, `t`, `info`, `list`: one JSON object a line for each file, in the order of the inputs, then `{"summary": ...}`; errors still go to stderr |
 | `--cpu=PATH` | the LZO1X decoder's path, before or after the command: `asm` (the assembly decoder, in x86-64 and AArch64 builds; the default there) or `plain` (the Pascal code; `PLZO_NOASM=1` makes it the default). Both give the same results; only the speed changes. A path this build lacks is refused (exit 2) naming those it has; `--cpu asm` with a space is refused naming `--cpu=asm` |
 | `-o REPORT` | `report`: the file the report goes to (never over an existing one) |
 | `--with-file` | `report`: also copy the file beside the report as `plzo-report-NAME` |
@@ -82,12 +86,17 @@ and `plzo a` never deletes its input.
   gets the time of its extraction.
 - **`rr`**: `FILE.lzo` gives `FILE.lzo.plc`; **`x`** on `NAME.plc` gives
   `NAME`, as for a `.plpc`.
+- **`r`**: `FILE.lzo` gives `FILE.lzo.plr`; **`x`** on `NAME.plr` gives
+  `NAME`, as for a `.plpc`.
 - **`a`, `pc` and `x` are filters**: `a` refuses a `.lzo` (by its magic, not
   its name); `pc` takes only lzop files, and refuses one whose blocks are
   all stored (nothing to undo) or of which plzo rebuilds no block (another
   program's LZO1X, or damage), saying so, rc 1, nothing written; `rr` as
-  `pc` (and refuses a `.plpc` or a `.plc`); `x` takes a `.lzo`, a `.plpc` or a
-  `.plc` (by their magic), nothing else.
+  `pc` (and refuses a `.plpc`, a `.plc` or a `.plr`); `r` takes only lzop
+  files and refuses a `.plpc`, a `.plc` or a `.plr` (it takes an lzop file
+  whatever its blocks: lzocm codes what it does not parse as raw bytes, so
+  stored blocks and damage come back too); `x` takes a `.lzo`, a `.plpc`, a
+  `.plc` or a `.plr` (by their magic), nothing else.
 
 ## Checking and reporting
 
@@ -101,7 +110,8 @@ verifies; a file written by `lzop -F` has no checksum, and says so
 (`no checksum to verify`). `plzo: NAME: FAILED: why` on stderr for each that
 does not (exit 1). A `.plpc` is rebuilt in memory and its BLAKE3 checked:
 `NAME: OK  70.3 KB (the .lzo), BLAKE3 verified`; a `.plc` too, through its
-lz6 frame (whose own checksum is checked first). Takes `-th`, `-q`,
+lz6 frame (whose own checksum is checked first); a `.plr` decoded by lzocm
+(as long as `r` took to encode it), its size and BLAKE3 checked. Takes `-th`, `-q`,
 `--max-output`, `--stats` and `--json`.
 
 ### `plzo info FILE...`
@@ -116,7 +126,9 @@ bytes after the end, and anything that does not hold (`problems`). Then
 `plzo:` whether it extracts and verifies. For any other file, what `a` would
 write (`a --no-verify`'s dry run at the level given): `takes it: LZO1X-1
 (-3), 5501 B -> 3713 B (67.50%)`. Exit 1 only for a file that cannot be
-read. `--json` gives the same tree.
+read. A `.plr`: its header (level, sizes, BLAKE3), then whether it decodes
+(which takes as long as `r` took; `report` does not decode it). `--json`
+gives the same tree.
 
 ### `plzo report [FILE] [-o REPORT.txt] [--with-file]`
 
@@ -159,7 +171,7 @@ plzo 0.2.0
 commit: 6026203
 built: 2026/11/28
 fpc: 3.2.2
-c_compiler: none (Pascal only)
+c_compiler: lz6 2.1.0 (vendor/lz6, for rr) and lzocm (c/plzo_cm.c, for r) only
 target: x86_64-linux
 system: Linux 6.12.118+deb13-amd64 x86_64
 cpu: Intel(R) Xeon(R) CPU E5-2697A v4 @ 2.60GHz
@@ -167,12 +179,18 @@ cpu_features: sse2 sse4.1 avx2
 cpu_path: asm
 cpu_paths_supported: plain asm
 asm_decoder: LZO1X, x86-64
+lz6: 2.1.0 (rr, levels 1 .. 13)
+cm: lzocm (r, levels 1 .. 5; path avx2)
 processors: 64
 default_threads: 8
 ```
 
 The commit comes from `PLZO_COMMIT` at build time; `make cli` sets it from
-git when it is not set.
+git when it is not set. `cm:` says whether lzocm is in the build (`none
+(built with NOCM=1: no r)` otherwise) and which copy runs: on x86-64 Linux
+`make cli` builds it twice, plain and for AVX2 with BMI2 and POPCNT, and
+uses the second when the processor has them (`path avx2`); every other
+build has the plain one (`path plain`). Both write the same bytes.
 
 ### `--cpu=PATH`
 
@@ -203,7 +221,10 @@ temporary and the flush and rename, `decode` (`x`, `t`), `other` what falls
 between. `a`'s check runs on its own thread while the file is compressed,
 reading the `.lzo` through a pipe as `x` reads it and comparing it with a
 second read of the input: its time is shown apart (`verify ... beside it`,
-`verify_ms`) and not in the total. `blocks` are lzop's blocks of 256 KiB.
+`verify_ms`) and not in the total. `r`'s check decodes the stream on its
+own thread once the encode is done, beside the write; the time `r` then
+waits for it is `wait for the check` (`wait_ms`), in the total. `blocks`
+are lzop's blocks of 256 KiB.
 
 ### `--json`
 
@@ -218,11 +239,12 @@ second read of the input: its time is shown apart (`verify ... beside it`,
 | `a` | `output`, `original_size`, `lzo_size`, `ratio_percent`, `level` |
 | `pc` | `output`, `lzo_size`, `plpc_size`, `blocks` (compressed blocks in the `.lzo`), `blocks_undone` |
 | `rr` | `output`, `lzo_size`, `plc_size`, `ratio_percent` (of the `.lzo`), `level`, `blocks`, `blocks_undone` |
+| `r` | `output`, `lzo_size`, `plr_size`, `level`, `ratio_percent` (of the `.lzo`) |
 | `x` | `output`, `original_size`, `lzo_size` (of a `.plpc`: `original_size` is the `.lzo`'s, `lzo_size` the `.plpc`'s) |
-| `t` | `original_size`, `lzo_size`, `checksums`; of a `.plpc`: `original_size`, `plpc_size`, `checksums` (`blake3`); of a `.plc`: `plc_size` for `plpc_size` |
-| `list` | `original_size`, `lzo_size`, `ratio_percent`, `method`, `level`, `checksums`, `filter`, `stored_name`, `mtime`, `mode`, `members`, `blocks`; of a `.plpc`: `original_size`, `plpc_size`, `ratio_percent`, `members`, `blocks_undone`, `raw_size`, `blake3_128`, `method`, `level`; of a `.plc`: those, with `plc_size`, `plpc_size` (inside it) and `lz6_level` |
-| `info` | `format` (`lzop`, `plpc ...`, `plc ...` or `not lzop`), `size`, `header`, `members`, `blocks`, `stored_blocks`, `original_size`, `trailing_bytes`, `problems`; then `plzo`: `command`, `ok`, `summary`, and for `a` `takes`, `method`, `level`, `lzo_size`, `ratio_percent`; for `x` `original_size` or `error` |
-| `--stats` | `stats`: each stage's `NAME_ms`, `verify_ms`, `total_ms`, `threads`, `blocks` |
+| `t` | `original_size`, `lzo_size`, `checksums`; of a `.plpc`: `original_size`, `plpc_size`, `checksums` (`blake3`); of a `.plc`: `plc_size` for `plpc_size`; of a `.plr`: `plr_size` for `plpc_size` |
+| `list` | `original_size`, `lzo_size`, `ratio_percent`, `method`, `level`, `checksums`, `filter`, `stored_name`, `mtime`, `mode`, `members`, `blocks`; of a `.plpc`: `original_size`, `plpc_size`, `ratio_percent`, `members`, `blocks_undone`, `raw_size`, `blake3_128`, `method`, `level`; of a `.plc`: those, with `plc_size`, `plpc_size` (inside it) and `lz6_level`; of a `.plr` (its header alone, nothing decoded): `original_size`, `plr_size`, `ratio_percent`, `method` (`lzocm`), `level`, `stream_size`, `blake3_128` |
+| `info` | `format` (`lzop`, `plpc ...`, `plc ...`, `plr ...` or `not lzop`), `size`, `header`, `members`, `blocks`, `stored_blocks`, `original_size`, `trailing_bytes`, `problems`; then `plzo`: `command`, `ok`, `summary`, and for `a` `takes`, `method`, `level`, `lzo_size`, `ratio_percent`; for `x` `original_size` or `error` |
+| `--stats` | `stats`: each stage's `NAME_ms`, `verify_ms`, `wait_ms` (`r`), `total_ms`, `threads`, `blocks` |
 
 ## Nothing written that did not verify
 
@@ -236,6 +258,14 @@ second read of the input: its time is shown apart (`verify ... beside it`,
 - `rr` the same, through everything it wrote: the second thread
   decompresses the lz6 frame as it comes, rebuilds the `.lzo` from the
   `.plpc` inside it and compares it with the input.
+- `r` works in memory (lzocm does not stream): the whole `.lzo` is read,
+  its BLAKE3 taken and the stream coded; then a second thread decodes the
+  stream and compares it with the input while the `.plr` is written, and
+  the name is taken only if they matched.
+- `x` on a `.plr`: its header checked against the file (cut short, bytes
+  after it) and its size against `--max-output` before anything is
+  decoded; then the stream decoded in memory, its size and BLAKE3-128
+  compared with the header's, and only then written.
 - `x` on a `.plpc` (or a `.plc`, through its lz6 frame, checksum included): its records walked and its size checked against
   `--max-output` before anything is rebuilt; then the `.lzo` rebuilt, and
   its size and BLAKE3-128 compared with the trailer's before the output
@@ -292,9 +322,11 @@ Where plzo differs from PJA, and why:
 - **`--cpu`**: the LZO1X decoder's paths, `plain` and `asm`, not SIMD
   copies of the models (plzo has no models).
 
-Tested by `tests/cli.sh` (129 cells with lzop and the samples, 121 without, in a
-build with the assembly decoder; 126 and 118 in one without it:
-round trips at every level and option, byte-identity with lzop 1.04 and
+Tested by `tests/cli.sh` (175 cells with lzop and the samples, in an x86-64
+build with the assembly decoder, lz6 and lzocm; fewer without lzop or in a
+build without them, whose cells are skipped:
+round trips at every level and option (`pc`, `rr` and `r` too, and their
+files' damage, refusals and limits), byte-identity with lzop 1.04 and
 lzop's acceptance of every file plzo writes, every lzop variant read back as
 lzop reads it, names and `.tzo`, existing outputs, links, an output that is
 its own input, shared outputs, damage, `--keep-corrupt`, `--max-output`,
