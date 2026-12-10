@@ -80,7 +80,6 @@ type
     inSize, outSize: Int64;
     blocks, rebuilt: QWord;   { the lzop file's compressed blocks, and those undone }
     verifySeconds: Double;
-    waitSeconds: Double;      { r: the time spent waiting for its check, after the write }
   end;
 
 { pc: inS an lzop file, verifySrc the same from its start (nil: --no-verify),
@@ -90,8 +89,9 @@ function PlpcRecompressV(inS, verifySrc, outS: TStream): TRecompressResult;
 function PlcRecompressV(inS, verifySrc, outS: TStream; level: Integer): TRecompressResult;
 
 { r: inS an lzop file (read whole: lzocm works in memory), at lzocm's level
-  (1 .. 5); verify: decode what was made and compare it with the input
-  before saying ok; outS nil: -n. blocks: the lzop file's blocks }
+  (1 .. 5); verify: read back what was written, decode it as x does and
+  compare it with the input before saying ok (verifySeconds: its time);
+  outS nil: -n. blocks: the lzop file's blocks }
 function PlrRecompressV(inS, outS: TStream; verify: Boolean; level: Integer): TRecompressResult;
 { x, t: a .plr to outS (nil: t), at most cap bytes }
 function PlrExtract(inS, outS: TStream; cap: QWord; out written: QWord; out err: string): Integer;
@@ -661,44 +661,59 @@ end;
 { ---------- r ---------- }
 
 type
-  { r's check: the stream decoded and compared with the input, beside the
-    write }
-  TCmVerifier = class(TJoinThread)
+  { a block of memory read as a stream }
+  TPtrStream = class(TCustomMemoryStream)
   public
-    inp, stream: Pointer;
-    n, sn: SizeUInt;
-    level: Integer;
-    rc: Integer;
-    same: Boolean;
-    failure: string;
-    busy: Double;
-    procedure Execute; override;
+    constructor Create(p: Pointer; n: PtrInt);
   end;
 
-procedure TCmVerifier.Execute;
-var t: Double; d: Pointer; dn: SizeUInt;
-begin
-  t := Seconds;
-  d := nil;
-  try
-    try
-      rc := CmDecompress(stream, sn, level, n, d, dn);
-      same := (rc = 0) and (dn = n) and ((n = 0) or CompareMem(d, inp, n));
-    except
-      on e: Exception do begin failure := e.ClassName + ': ' + e.Message; rc := PLZO_CM_E_ARG; end;
-    end;
-  finally
-    if d <> nil then CmFree(d);
+  { r's output: to a (nil: -n), and kept in p as it is written, for the
+    check; over: more than cap bytes came }
+  TCapture = class(TStream)
+  public
+    a: TStream;
+    p: PByte;
+    cap, used: SizeUInt;
+    over: Boolean;
+    function Write(const Buffer; Count_: Longint): Longint; override;
+    function Read(var Buffer; Count_: Longint): Longint; override;
   end;
-  busy := Seconds - t;
+
+constructor TPtrStream.Create(p: Pointer; n: PtrInt);
+begin
+  inherited Create;
+  SetPointer(p, n);
 end;
 
+function TCapture.Write(const Buffer; Count_: Longint): Longint;
+begin
+  if a <> nil then a.WriteBuffer(Buffer, Count_);
+  if Count_ > 0 then begin
+    if SizeUInt(Count_) > cap - used then over := True
+    else begin
+      Move(Buffer, p[used], Count_);
+      Inc(used, SizeUInt(Count_));
+    end;
+  end;
+  Result := Count_;
+end;
+
+function TCapture.Read(var Buffer; Count_: Longint): Longint;
+begin
+  Result := 0;
+end;
+
+{ r: the .plr is made in memory and written; its check reads back the bytes
+  as they went to the output, header included, and decodes them as x does
+  (header, size, BLAKE3), comparing the result with the input byte for
+  byte }
 function PlrRecompressV(inS, outS: TStream; verify: Boolean; level: Integer): TRecompressResult;
-var buf, stream: Pointer; size: Int64; n, sn: SizeUInt; rc: Integer; h: TBlake3; hash: THash16;
-    hd: TPlrHeader; v: TCmVerifier; sc: TLzopScan; was: TStage; joined: Boolean; t: Double;
+var buf, stream, back: Pointer; size: Int64; n, sn: SizeUInt; rc: Integer; h: TBlake3; hash: THash16;
+    hd: TPlrHeader; sc: TLzopScan; was: TStage; t: Double; target: TStream; cap: TCapture;
+    src, orig: TPtrStream; cmp: TCompare; info: TPlrInfo; written: QWord; err: string;
 begin
   Result := Default(TRecompressResult);
-  buf := nil; stream := nil; v := nil; joined := False;
+  buf := nil; stream := nil; back := nil; cap := nil;
   try
     size := inS.Size;
     { the blocks, for --stats (the headers only: cheap) }
@@ -736,18 +751,25 @@ begin
       Result.bug := True; Result.error := 'lzocm failed (' + IntToStr(rc) + ')'; Exit;
     end;
     Result.outSize := PLR_HEAD + Int64(sn);
+    target := outS;
     if verify then begin
-      v := TCmVerifier.Create(True);
-      v.inp := buf; v.n := n; v.stream := stream; v.sn := sn; v.level := level;
-      v.Start;
+      if QWord(sn) > QWord(High(SizeInt)) - PLR_HEAD - 64 then begin Result.error := 'out of memory (its check)'; Exit; end;
+      try
+        GetMem(back, PLR_HEAD + sn + 1);
+      except
+        on EOutOfMemory do begin Result.error := 'out of memory (its check)'; Exit; end;
+      end;
+      cap := TCapture.Create;
+      cap.a := outS; cap.p := back; cap.cap := PLR_HEAD + sn;
+      target := cap;
     end;
-    if outS <> nil then begin
+    if target <> nil then begin
       PlrMakeHeader(hd, level, n, sn, hash);
       was := StageEnter(stWrite);
       try
         try
-          outS.WriteBuffer(hd, PLR_HEAD);
-          WriteAll(outS, stream, sn);
+          target.WriteBuffer(hd, PLR_HEAD);
+          WriteAll(target, stream, sn);
         except
           on e: Exception do Result.error := 'could not write it: ' + WriteFailure(e);
         end;
@@ -755,32 +777,43 @@ begin
         StageEnter(was);
       end;
     end;
-    if v <> nil then begin
-      t := Seconds;
-      v.Join;
-      Result.waitSeconds := Seconds - t;
-      joined := True;
-      Result.verifySeconds := v.busy;
-    end;
+    CmFree(stream); stream := nil;
     if Result.error <> '' then Exit;
-    if v <> nil then begin
-      if v.failure <> '' then begin Result.bug := True; Result.error := 'the check failed: ' + v.failure; Exit; end;
-      if v.rc = PLZO_CM_E_NOMEM then begin Result.error := 'out of memory (its check)'; Exit; end;
-      if not v.same then begin
-        Result.bug := True;
-        if v.rc <> 0 then Result.error := 'its .plr does not decode (' + IntToStr(v.rc) + ')'
-        else Result.error := 'its .plr does not decode to the input';
-        Result.error := Result.error + ': a bug in plzo';
-        Exit;
+    if verify then begin
+      t := Seconds;
+      was := StageEnter(stVerify);
+      src := TPtrStream.Create(back, PtrInt(cap.used));
+      orig := TPtrStream.Create(buf, PtrInt(n));
+      cmp := TCompare.Create;
+      try
+        cmp.src := orig;
+        err := '';
+        try
+          rc := PlrDecode(src, cmp, n, written, info, err);
+        except
+          on e: Exception do begin
+            Result.bug := True; Result.error := 'the check failed: ' + e.ClassName + ': ' + e.Message; Exit;
+          end;
+        end;
+        if rc = PLPC_E_NOMEM then begin Result.error := 'out of memory (its check)'; Exit; end;
+        if cap.over or (rc <> PLPC_OK) or cmp.mismatch or (QWord(cmp.count) <> QWord(n)) or (written <> QWord(n)) then begin
+          Result.bug := True;
+          if cap.over then Result.error := 'it wrote more than its .plr'
+          else if rc <> PLPC_OK then Result.error := 'its .plr does not decode (' + err + ')'
+          else Result.error := 'its .plr does not decode to the input';
+          Result.error := Result.error + ': a bug in plzo';
+          Exit;
+        end;
+      finally
+        cmp.Free; orig.Free; src.Free;
+        StageEnter(was);
+        Result.verifySeconds := Seconds - t;
       end;
     end;
     Result.ok := True;
   finally
-    if v <> nil then begin
-      { Join once: its event is reset by the wait }
-      if not joined then v.Join;
-      v.Free;
-    end;
+    cap.Free;
+    if back <> nil then FreeMem(back);
     if stream <> nil then CmFree(stream);
     if buf <> nil then FreeMem(buf);
   end;

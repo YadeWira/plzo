@@ -17,7 +17,7 @@ and their sources were not consulted while writing it.
    library left in which slots (`tests/wrkdump.c`). That is the caller's own
    buffer, read after the call; the library's code was neither read nor
    disassembled.
-2. **Hypothesis and test.** Each rule in `doc/FORMAT.md` and each compressor
+2. **Hypothesis and test.** Each rule in the `doc/FORMAT-*.md` files and each compressor
    decision was written as a hypothesis in plzo's own code and kept only after
    differential tests showed identical observable behaviour.
 3. **The oracle is never shipped or linked.** Release builds of plzo do not

@@ -626,7 +626,7 @@ threadvar
   { the time of the file's check, beside it, and its blocks (--stats) }
   statVerify: Double;
   statBlocks: Int64;
-  { r: the wait for its check, which decodes after the encode (-1: none) }
+  { r: its check, which decodes the .plr once it is written (-1: none) }
   statWait: Double;
 
 { --stats: where the file's time went }
@@ -647,9 +647,9 @@ begin
     end;
   if statWait >= 0 then begin
     total := total + statWait;
-    o.Fixed('wait_ms', statWait * 1000, 3);
+    o.Fixed('check_ms', statWait * 1000, 3);
     if line <> '' then line := line + ', ';
-    line := line + 'wait for the check ' + DotNumber(statWait * 1000, 2) + ' ms';
+    line := line + 'check ' + DotNumber(statWait * 1000, 2) + ' ms';
   end;
   th := 1;
   if statVerify >= 0 then begin
@@ -1017,7 +1017,7 @@ begin
     end;
     r := PlrRecompressV(inS, outS, not noVerify, cmLevel);
     CurJob^.inBytes := r.inSize;
-    if not noVerify then begin statVerify := r.verifySeconds; statWait := r.waitSeconds; end;
+    if not noVerify then statWait := r.verifySeconds;
     statBlocks := r.blocks;
     if not r.ok then begin
       OutAbort(o); o := nil;
@@ -1731,12 +1731,27 @@ begin
   end;
 end;
 
-{ r without -th: as many files at once as fit in half the memory, each
-  taking lzocm's own (plzo_cm_memory: its tables, whatever the input) and
-  three times the largest input (the input, its stream, the check's
-  decoded copy); 2 when the memory is not known }
+{ want, or fewer: as many as fit in half the physical memory at per bytes
+  each (per 0: want; 2 at most when the memory is not known) }
+function FitMemory(want: Integer; per: QWord): Integer;
+var phys: QWord;
+begin
+  Result := want;
+  if per = 0 then Exit;
+  phys := PhysicalMemory;
+  if phys = 0 then begin
+    if Result > 2 then Result := 2;
+    Exit;
+  end;
+  if QWord(Result) > (phys div 2) div per then Result := Integer((phys div 2) div per);
+  if Result < 1 then Result := 1;
+end;
+
+{ r without -th: each file takes lzocm's own (plzo_cm_memory: its tables,
+  whatever the input) and four times the largest input (the input, its
+  stream, the copy written for the check, and the check's decoded copy) }
 function CmThreads(want: Integer): Integer;
-var phys, per, big: QWord; i: Integer; sr: TSearchRec;
+var big: QWord; i: Integer; sr: TSearchRec;
 begin
   big := 0;
   for i := 0 to inputs.Count - 1 do
@@ -1744,17 +1759,32 @@ begin
       if (sr.Size > 0) and (QWord(sr.Size) > big) then big := QWord(sr.Size);
       FindClose(sr);
     end;
-  phys := PhysicalMemory;
-  Result := want;
-  if phys = 0 then begin
-    if Result > 2 then Result := 2;
-    Exit;
-  end;
   if big > QWord(1) shl 40 then big := QWord(1) shl 40;
-  per := CmMemory(cmLevel) + 3 * big;
-  if per = 0 then Exit;
-  if QWord(Result) > (phys div 2) div per then Result := Integer((phys div 2) div per);
-  if Result < 1 then Result := 1;
+  Result := FitMemory(want, CmMemory(cmLevel) + 4 * big);
+end;
+
+{ x, t, info without -th, when some inputs are .plr files: each takes
+  lzocm's own at its level, its stream and its original (whatever is not a
+  .plr counts nothing here) }
+function PlrThreads(want: Integer): Integer;
+var per, p: QWord; i: Integer; fs: TFileStream; info: TPlrInfo; err: string;
+begin
+  per := 0;
+  for i := 0 to inputs.Count - 1 do
+    try
+      fs := TFileStream.Create(inputs[i], fmOpenRead or fmShareDenyNone);
+      try
+        if IsPlr(fs) and PlrReadHeader(fs, fs.Size, info, err) then begin
+          p := CmMemory(info.level) + info.streamSize + info.origSize;
+          if p > per then per := p;
+        end;
+      finally
+        fs.Free;
+      end;
+    except
+      on Exception do ;   { it is reported when its turn comes }
+    end;
+  Result := FitMemory(want, per);
 end;
 
 var i, n, workers: Integer; pool: array of TWorker; path: string; started: Double;
@@ -1797,6 +1827,7 @@ begin
       Claim(path);
     end;
   if (command = cmRecompress) and not thGiven then threads := CmThreads(threads);
+  if (command in [cmExtract, cmTest, cmInfo]) and not thGiven then threads := PlrThreads(threads);
   workers := threads;
   if workers > inputs.Count then workers := inputs.Count;
   nextJob := 0; nextPrint := 0;

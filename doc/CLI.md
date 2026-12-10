@@ -39,11 +39,11 @@ plzo --version, plzo -V      the build, the compiler, the system
 | `-o PATH` | output name with one input; a directory if it exists or ends in `/` |
 | `--output-dir=DIR` | output directory, and nothing else |
 | `-f`, `--force` | replace an existing output, only with something that verified |
-| `-th N`, `--threads=N` (or `--threads N`) | threads (1..64); by default the processors, up to 8 (`rr`: up to 2, for its memory; `r`: as many files as fit in half the physical memory, at lzocm's `plzo_cm_memory` and three times the largest input each). They go to files, several at once, the largest first; each file's lines still come out in the order of the inputs. A file of `a` also has its check on a thread of its own (below) |
+| `-th N`, `--threads=N` (or `--threads N`) | threads (1..64); by default the processors, up to 8 (`rr`: up to 2, for its memory; `r`: as many files as fit in half the physical memory, at lzocm's `plzo_cm_memory` and four times the largest input each; `x`, `t`, `info` given `.plr` files: as many as fit at the level's `plzo_cm_memory`, the stream and the original each). They go to files, several at once, the largest first; each file's lines still come out in the order of the inputs. A file of `a` also has its check on a thread of its own (below) |
 | `--max-output=SIZE` | `x`, `t`: refuse an original above SIZE (`4G` by default, `K`/`M`/`G`, `0` = no limit). The size is the sum of the blocks' lengths, read from the block headers before anything is decoded (for a `.plpc`, the size in its trailer, after its records are walked; for a `.plr`, the size in its header) |
 | `--keep-corrupt` | `x`: an output that does not verify stays as `NAME.corrupt` (`.corrupt.1`... if taken; `plzo.corrupt` beside it if the name would be too long): what was decoded before the block that failed. A `.plr` is decoded whole and written only once its BLAKE3 matched: there is nothing to keep |
-| `--no-verify` | `a`, `pc`, `rr`, `r`: do not read the output back. It is the same byte for byte; its check costs a second thread, not time (see `--stats`), except at `-7`..`-9`, where `pc`'s check recompresses as `x` does, and in `r`, whose check decodes the whole stream after the encode: it doubles `r`'s time |
-| `--no-sync` | `a`, `pc`, `x`, `report`, `bench`: do not wait for each output to reach the disk before it takes its name: faster on a real disk, but after a power cut an output may be empty or missing |
+| `--no-verify` | `a`, `pc`, `rr`, `r`: do not read the output back. It is the same byte for byte; its check costs a second thread, not time (see `--stats`), except at `-7`..`-9`, where `pc`'s check recompresses as `x` does, and in `r`, whose check decodes the whole written `.plr` after the write: it doubles `r`'s time |
+| `--no-sync` | `a`, `pc`, `rr`, `r`, `x`, `report`, `bench`: do not wait for each output to reach the disk before it takes its name: faster on a real disk, but after a power cut an output may be empty or missing |
 | `--clean-temps` | `a`, `pc`, `rr`, `r`, `x`: delete the temporaries an interrupted run left in the directories this run writes to: only plzo's (`.plzo-tmp-PID-N`), only regular files, only older than an hour, never one whose process is alive |
 | `-n`, `--dry-run` | do everything but write: an output that exists, or that two inputs share, or (`x`) a `.lzo` that does not verify fails as it would for real |
 | `-q`, `--quiet` | only errors (`--stats` lines still come out, under each file's name) |
@@ -221,9 +221,9 @@ temporary and the flush and rename, `decode` (`x`, `t`), `other` what falls
 between. `a`'s check runs on its own thread while the file is compressed,
 reading the `.lzo` through a pipe as `x` reads it and comparing it with a
 second read of the input: its time is shown apart (`verify ... beside it`,
-`verify_ms`) and not in the total. `r`'s check decodes the stream on its
-own thread once the encode is done, beside the write; the time `r` then
-waits for it is `wait for the check` (`wait_ms`), in the total. `blocks`
+`verify_ms`) and not in the total. `r`'s check reads back the `.plr`'s
+bytes as they were written, header included, and decodes them as `x`
+does, once the write is done: `check` (`check_ms`), in the total. `blocks`
 are lzop's blocks of 256 KiB.
 
 ### `--json`
@@ -244,7 +244,7 @@ are lzop's blocks of 256 KiB.
 | `t` | `original_size`, `lzo_size`, `checksums`; of a `.plpc`: `original_size`, `plpc_size`, `checksums` (`blake3`); of a `.plc`: `plc_size` for `plpc_size`; of a `.plr`: `plr_size` for `plpc_size` |
 | `list` | `original_size`, `lzo_size`, `ratio_percent`, `method`, `level`, `checksums`, `filter`, `stored_name`, `mtime`, `mode`, `members`, `blocks`; of a `.plpc`: `original_size`, `plpc_size`, `ratio_percent`, `members`, `blocks_undone`, `raw_size`, `blake3_128`, `method`, `level`; of a `.plc`: those, with `plc_size`, `plpc_size` (inside it) and `lz6_level`; of a `.plr` (its header alone, nothing decoded): `original_size`, `plr_size`, `ratio_percent`, `method` (`lzocm`), `level`, `stream_size`, `blake3_128` |
 | `info` | `format` (`lzop`, `plpc ...`, `plc ...`, `plr ...` or `not lzop`), `size`, `header`, `members`, `blocks`, `stored_blocks`, `original_size`, `trailing_bytes`, `problems`; then `plzo`: `command`, `ok`, `summary`, and for `a` `takes`, `method`, `level`, `lzo_size`, `ratio_percent`; for `x` `original_size` or `error` |
-| `--stats` | `stats`: each stage's `NAME_ms`, `verify_ms`, `wait_ms` (`r`), `total_ms`, `threads`, `blocks` |
+| `--stats` | `stats`: each stage's `NAME_ms`, `verify_ms`, `check_ms` (`r`), `total_ms`, `threads`, `blocks` |
 
 ## Nothing written that did not verify
 
@@ -259,9 +259,10 @@ are lzop's blocks of 256 KiB.
   decompresses the lz6 frame as it comes, rebuilds the `.lzo` from the
   `.plpc` inside it and compares it with the input.
 - `r` works in memory (lzocm does not stream): the whole `.lzo` is read,
-  its BLAKE3 taken and the stream coded; then a second thread decodes the
-  stream and compares it with the input while the `.plr` is written, and
-  the name is taken only if they matched.
+  its BLAKE3 taken and the stream coded; the `.plr` is written, and its
+  bytes as they were written, header included, are read back and decoded
+  as `x` does (header, size, BLAKE3) and compared with the input byte for
+  byte; the name is taken only if they matched.
 - `x` on a `.plr`: its header checked against the file (cut short, bytes
   after it) and its size against `--max-output` before anything is
   decoded; then the stream decoded in memory, its size and BLAKE3-128

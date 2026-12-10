@@ -134,7 +134,7 @@ begin
   if n < 12 then begin err := 'cut short in its header'; Exit; end;
   info.version := h[8]; info.method := h[9];
   if h[8] <> PLR_VERSION then begin
-    err := 'a .plr of version ' + IntToStr(h[8]) + ', which this plzo does not read'; Exit;
+    err := 'a .plr of version ' + IntToStr(h[8]) + ', which this plzo does not read (another plzo made it: read it with that one)'; Exit;
   end;
   if h[9] <> PLR_METHOD_CM then begin
     err := 'a .plr of method ' + IntToStr(h[9]) + ', which this plzo does not read'; Exit;

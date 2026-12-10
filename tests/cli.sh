@@ -348,8 +348,12 @@ check "  --no-verify and -th 4: the same .plr; the default level is -3" bash -c 
   cmp -s '$W/r/nv/orig.lzo.plr' '$W/r/v.plr' && [ \$(od -An -tu1 -j10 -N1 '$W/r/v.plr') -eq 3 ]"
 check "  --json: lzo_size, plr_size, level, ratio_percent" bash -c "
   '$PLZO' r -n --json -2 '$W/r/orig.lzo' | head -1 | python3 -I -c 'import json,sys; o=json.load(sys.stdin); assert o[\"plr_size\"]<o[\"lzo_size\"] and o[\"level\"]==2 and 0<o[\"ratio_percent\"]<100 and o[\"ok\"]'"
-check "  --stats: the check after the encode" bash -c "
-  '$PLZO' r -n -1 --stats '$W/r/orig.lzo' | grep -q 'wait for the check .*verify .* beside it'"
+check "x and t on a .plr of another version: refused as such, not as damage" bash -c "
+  cp '$W/r/v.plr' '$W/r/v9.plr' && printf '\\x09' | dd of='$W/r/v9.plr' bs=1 seek=8 conv=notrunc 2>/dev/null &&
+  ! '$PLZO' t '$W/r/v9.plr' 2>'$W/r/v9.err' && grep -q 'a .plr of version 9, which this plzo does not read' '$W/r/v9.err' &&
+  ! grep -qi damage '$W/r/v9.err'"
+check "  --stats: the check after the write" bash -c "
+  '$PLZO' r -n -1 --stats '$W/r/orig.lzo' | grep -q 'check .* ms; total .* 1 thread'"
 check "r refuses what is not a .lzo, a .plpc, a .plc, a .plr, and an existing output: rc 1" bash -c "
   '$PLZO' pc -q '$W/r/orig.lzo' -o '$W/r/orig.plpc' &&
   [ \$(rc '$PLZO' r '$W/in/text.txt') -eq 1 ] && [ ! -e '$W/in/text.txt.plr' ] &&
