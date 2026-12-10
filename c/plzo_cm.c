@@ -1350,6 +1350,7 @@ static const u32 lp_tab[256][8] __attribute__((aligned(32), unused)) = {
 #define ext_bytes l1e_ext_bytes
 #define code_block l1e_code_block
 #define driver l1e_driver
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* lzocm L1 - the fast level: an lzop file compressed as it is, byte for byte.
  * Same symbol transform as v6: each LZO1X match is coded as its first bytes
  * (until one candidate source is left) plus the rank of its source; blocks
@@ -1459,7 +1460,14 @@ typedef struct { u64 low; u32 range, code; u8 *buf; size_t pos, cap, n; u64 csiz
  * size) that would otherwise decode zeros for ever. Checked once per raw byte and per LZO instruction */
 #define AC_PAD 64
 #define AC_CHECK_END(s) do { if ((s)->ac.pos >= (s)->ac.cap) corrupt("coded data ends early"); } while (0)
-static void ac_put(coder *c, int b) { if (c->pos >= c->cap) { c->cap = c->cap * 2 + 4096; c->buf = cm_realloc(c->f, c->buf, c->cap); } c->buf[c->pos++] = (u8)b; }
+static void ac_put(coder *c, int b) {
+    if (c->pos >= c->cap) {
+        size_t nc = c->cap * 2 + 4096;
+        if (nc < c->cap) cm_fail(c->f, PLZO_CM_E_NOMEM);
+        c->buf = cm_realloc(c->f, c->buf, nc); c->cap = nc;
+    }
+    c->buf[c->pos++] = (u8)b;
+}
 /* (library) decoding: the next byte; 0 past the end of the data, and no further than cap */
 static inline u32 ac_byte(coder *c) { if (c->pos >= c->cap) return 0; u32 b = c->pos < c->n ? c->buf[c->pos] : 0; c->pos++; return b; }
 /* encoding: buf[0..n) a buffer to grow; decoding: buf[0..n) the coded data, followed by pad zeros */
@@ -2218,7 +2226,8 @@ static void lzocm_l1e_comp(cm_ctx *cmx, const u8 *buf, u64 n) {
     IO io = { 0 };
     ins_t *Lst = malloc(sizeof(ins_t) * MAXBLOCK); u8 *tmp = malloc(MAXBLOCK);
     io.buf = (u8 *)buf; io.n = n; io.cap = n + 1; io.x = cmx;   /* the encoder never writes io.buf */
-    size_t cap = (size_t)(n / 2 + 4096);
+    /* a start, not a bound: ac_put grows it (n / 2 up front was memory plzo_cm_memory did not count) */
+    size_t cap = n / 2 + 4096 < (1u << 20) ? (size_t)(n / 2 + 4096) : (size_t)1 << 20;
     ac_init(&s->ac, cmx, malloc(cap), cap, 0, 0);
     driver(s, &io, Lst, tmp);
     ac_flush(&s->ac);
@@ -2555,6 +2564,7 @@ static void lzocm_l1e_comp(cm_ctx *cmx, const u8 *buf, u64 n) {
 #define ext_bytes l1_ext_bytes
 #define code_block l1_code_block
 #define driver l1_driver
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* lzocm L1 - the fast level: an lzop file compressed as it is, byte for byte.
  * Same symbol transform as v6: each LZO1X match is coded as its first bytes
  * (until one candidate source is left) plus the rank of its source; blocks
@@ -2664,7 +2674,14 @@ typedef struct { u64 low; u32 range, code; u8 *buf; size_t pos, cap, n; u64 csiz
  * size) that would otherwise decode zeros for ever. Checked once per raw byte and per LZO instruction */
 #define AC_PAD 64
 #define AC_CHECK_END(s) do { if ((s)->ac.pos >= (s)->ac.cap) corrupt("coded data ends early"); } while (0)
-static void ac_put(coder *c, int b) { if (c->pos >= c->cap) { c->cap = c->cap * 2 + 4096; c->buf = cm_realloc(c->f, c->buf, c->cap); } c->buf[c->pos++] = (u8)b; }
+static void ac_put(coder *c, int b) {
+    if (c->pos >= c->cap) {
+        size_t nc = c->cap * 2 + 4096;
+        if (nc < c->cap) cm_fail(c->f, PLZO_CM_E_NOMEM);
+        c->buf = cm_realloc(c->f, c->buf, nc); c->cap = nc;
+    }
+    c->buf[c->pos++] = (u8)b;
+}
 /* (library) decoding: the next byte; 0 past the end of the data, and no further than cap */
 static inline u32 ac_byte(coder *c) { if (c->pos >= c->cap) return 0; u32 b = c->pos < c->n ? c->buf[c->pos] : 0; c->pos++; return b; }
 /* encoding: buf[0..n) a buffer to grow; decoding: buf[0..n) the coded data, followed by pad zeros */
@@ -4774,6 +4791,7 @@ static const u32 sminit_t[256] __attribute__((unused)) = {
 #define tok_S l2e_tok_S
 #define code_block l2e_code_block
 #define driver l2e_driver
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* lzocm L2: config frozen (see NOTES.md). All -D knobs below may still be overridden. */
 #ifndef L2_CONFIG
 #define L2_CONFIG
@@ -6254,6 +6272,7 @@ static void lzocm_l2e_comp(cm_ctx *cmx, const u8 *buf, u64 n) {
 #define tok_S l2_tok_S
 #define code_block l2_code_block
 #define driver l2_driver
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* lzocm L2: config frozen (see NOTES.md). All -D knobs below may still be overridden. */
 #ifndef L2_CONFIG
 #define L2_CONFIG
@@ -9006,6 +9025,7 @@ static const u32 msk_tok2 __attribute__((unused)) = 0;
 #define ext_bytes l3e_ext_bytes
 #define code_block l3e_code_block
 #define driver l3e_driver
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* L3 defaults (c36): RO reordered match coding, candidate list speedups, MC contexts without 1 and 3 */
 #ifndef NORO
 #define RO 1
@@ -11063,6 +11083,7 @@ static void lzocm_l3e_comp(cm_ctx *cmx, const u8 *buf, u64 n) {
 #define ext_bytes l3_ext_bytes
 #define code_block l3_code_block
 #define driver l3_driver
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* L3 defaults (c36): RO reordered match coding, candidate list speedups, MC contexts without 1 and 3 */
 #ifndef NORO
 #define RO 1
@@ -14186,6 +14207,7 @@ static const u8 fqs[256] __attribute__((unused)) = {
 #define put_ext l4e_put_ext
 #define code_block2 l4e_code_block2
 #define driver l4e_driver
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* lzocm level 4 (b-l5lite, 2026-12-04): level 5's model made lighter.
  * Compared with L5: 16 context hashes for data instead of 32 (chosen by ablation: DSEL), 8 for the
  * match-continue flags (LCMASK), the is-match flags (ISMMASK) and the other flags (OMSK); a 100 MB
@@ -16321,6 +16343,7 @@ static void lzocm_l4e_comp(cm_ctx *cmx, const u8 *buf, u64 n) {
 #define put_ext l4_put_ext
 #define code_block2 l4_code_block2
 #define driver l4_driver
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* lzocm level 4 (b-l5lite, 2026-12-04): level 5's model made lighter.
  * Compared with L5: 16 context hashes for data instead of 32 (chosen by ablation: DSEL), 8 for the
  * match-continue flags (LCMASK), the is-match flags (ISMMASK) and the other flags (OMSK); a 100 MB
@@ -19504,6 +19527,7 @@ static const int fnm[24] __attribute__((unused)) = {
 #define put_ext l5e_put_ext
 #define code_block2 l5e_code_block2
 #define driver l5e_driver
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* lzocm v2 - prototype: an lzop file compressed as it is, byte for byte.
  * LZO1X blocks are coded as symbols: each match's offset is replaced by the
  * first bytes the match produces plus the rank of its source among earlier
@@ -21286,6 +21310,7 @@ static void lzocm_l5e_comp(cm_ctx *cmx, const u8 *buf, u64 n) {
 #define put_ext l5_put_ext
 #define code_block2 l5_code_block2
 #define driver l5_driver
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* lzocm v2 - prototype: an lzop file compressed as it is, byte for byte.
  * LZO1X blocks are coded as symbols: each match's offset is replaced by the
  * first bytes the match produces plus the rank of its source among earlier

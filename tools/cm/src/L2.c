@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* lzocm L2: config frozen (see NOTES.md). All -D knobs below may still be overridden. */
 #ifndef L2_CONFIG
 #define L2_CONFIG

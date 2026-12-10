@@ -155,7 +155,8 @@ static void lzocm_l1%(P)s_comp(cm_ctx *cmx, const u8 *buf, u64 n) {
     IO io = { 0 };
     ins_t *Lst = malloc(sizeof(ins_t) * MAXBLOCK); u8 *tmp = malloc(MAXBLOCK);
     io.buf = (u8 *)buf; io.n = n; io.cap = n + 1; io.x = cmx;   /* the encoder never writes io.buf */
-    size_t cap = (size_t)(n / 2 + 4096);
+    /* a start, not a bound: ac_put grows it (n / 2 up front was memory plzo_cm_memory did not count) */
+    size_t cap = n / 2 + 4096 < (1u << 20) ? (size_t)(n / 2 + 4096) : (size_t)1 << 20;
     ac_init(&s->ac, cmx, malloc(cap), cap, 0, 0);
     driver(s, &io, Lst, tmp);
     ac_flush(&s->ac);

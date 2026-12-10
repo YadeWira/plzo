@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* lzocm L1 - the fast level: an lzop file compressed as it is, byte for byte.
  * Same symbol transform as v6: each LZO1X match is coded as its first bytes
  * (until one candidate source is left) plus the rank of its source; blocks
@@ -99,7 +100,14 @@ typedef struct { u64 low; u32 range, code; u8 *buf; size_t pos, cap, n; u64 csiz
  * size) that would otherwise decode zeros for ever. Checked once per raw byte and per LZO instruction */
 #define AC_PAD 64
 #define AC_CHECK_END(s) do { if ((s)->ac.pos >= (s)->ac.cap) corrupt("coded data ends early"); } while (0)
-static void ac_put(coder *c, int b) { if (c->pos >= c->cap) { c->cap = c->cap * 2 + 4096; c->buf = cm_realloc(c->f, c->buf, c->cap); } c->buf[c->pos++] = (u8)b; }
+static void ac_put(coder *c, int b) {
+    if (c->pos >= c->cap) {
+        size_t nc = c->cap * 2 + 4096;
+        if (nc < c->cap) cm_fail(c->f, PLZO_CM_E_NOMEM);
+        c->buf = cm_realloc(c->f, c->buf, nc); c->cap = nc;
+    }
+    c->buf[c->pos++] = (u8)b;
+}
 /* (library) decoding: the next byte; 0 past the end of the data, and no further than cap */
 static inline u32 ac_byte(coder *c) { if (c->pos >= c->cap) return 0; u32 b = c->pos < c->n ? c->buf[c->pos] : 0; c->pos++; return b; }
 /* encoding: buf[0..n) a buffer to grow; decoding: buf[0..n) the coded data, followed by pad zeros */

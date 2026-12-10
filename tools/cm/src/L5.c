@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* lzocm v2 - prototype: an lzop file compressed as it is, byte for byte.
  * LZO1X blocks are coded as symbols: each match's offset is replaced by the
  * first bytes the match produces plus the rank of its source among earlier

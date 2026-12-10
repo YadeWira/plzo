@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* lzocm level 4 (b-l5lite, 2026-12-04): level 5's model made lighter.
  * Compared with L5: 16 context hashes for data instead of 32 (chosen by ablation: DSEL), 8 for the
  * match-continue flags (LCMASK), the is-match flags (ISMMASK) and the other flags (OMSK); a 100 MB

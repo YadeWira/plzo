@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT (plzo; lzocm, our own code: see tools/cm/README.md) */
 /* L3 defaults (c36): RO reordered match coding, candidate list speedups, MC contexts without 1 and 3 */
 #ifndef NORO
 #define RO 1
