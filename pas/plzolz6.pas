@@ -104,6 +104,11 @@ implementation
 threadvar
   Lz6Oom: Boolean;
 
+const
+  { what C calls a symbol: macOS puts an underscore before C names, and a
+    Pascal "public name" is taken as written }
+  CSYM = {$ifdef DARWIN}'_'{$else}''{$endif};
+
 {$ifndef MSWINDOWS}
 function libc_malloc(n: PtrUInt): Pointer; cdecl; external name 'malloc';
 function libc_calloc(n, size: PtrUInt): Pointer; cdecl; external name 'calloc';
@@ -111,7 +116,7 @@ function libc_realloc(p: Pointer; n: PtrUInt): Pointer; cdecl; external name 're
 procedure libc_free(p: Pointer); cdecl; external name 'free';
 {$endif}
 
-function plzo_lz6_malloc(n: PtrUInt): Pointer; cdecl; public name 'plzo_lz6_malloc';
+function plzo_lz6_malloc(n: PtrUInt): Pointer; cdecl; public name CSYM + 'plzo_lz6_malloc';
 begin
   if n = 0 then n := 1;
   {$ifdef MSWINDOWS}
@@ -122,7 +127,7 @@ begin
   if Result = nil then Lz6Oom := True;
 end;
 
-function plzo_lz6_calloc(n, size: PtrUInt): Pointer; cdecl; public name 'plzo_lz6_calloc';
+function plzo_lz6_calloc(n, size: PtrUInt): Pointer; cdecl; public name CSYM + 'plzo_lz6_calloc';
 begin
   if (size <> 0) and (n > High(PtrUInt) div size) then begin Lz6Oom := True; Exit(nil); end;
   {$ifdef MSWINDOWS}
@@ -136,7 +141,7 @@ begin
   if Result = nil then Lz6Oom := True;
 end;
 
-function plzo_lz6_realloc(p: Pointer; n: PtrUInt): Pointer; cdecl; public name 'plzo_lz6_realloc';
+function plzo_lz6_realloc(p: Pointer; n: PtrUInt): Pointer; cdecl; public name CSYM + 'plzo_lz6_realloc';
 begin
   if n = 0 then n := 1;
   {$ifdef MSWINDOWS}
@@ -148,7 +153,7 @@ begin
   if Result = nil then Lz6Oom := True;
 end;
 
-procedure plzo_lz6_free(p: Pointer); cdecl; public name 'plzo_lz6_free';
+procedure plzo_lz6_free(p: Pointer); cdecl; public name CSYM + 'plzo_lz6_free';
 begin
   {$ifdef MSWINDOWS}
   FreeMem(p);
@@ -157,7 +162,7 @@ begin
   {$endif}
 end;
 
-function plzo_lz6_getenv(name: PAnsiChar): PAnsiChar; cdecl; public name 'plzo_lz6_getenv';
+function plzo_lz6_getenv(name: PAnsiChar): PAnsiChar; cdecl; public name CSYM + 'plzo_lz6_getenv';
 begin
   Result := nil;
 end;
