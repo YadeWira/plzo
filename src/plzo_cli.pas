@@ -220,7 +220,7 @@ begin
   Writeln;
   Writeln('  -1 .. -9             a: the level, as lzop: -1 LZO1X-1(15), -2..-6 LZO1X-1,');
   Writeln('                       -7..-9 LZO1X-999 (default -3); --fast = -1, --best = -9');
-  Writeln('  -1 .. -13            rr: lz6''s level (default -', PLC_LEVEL_DEFAULT, '; from -7 on, ~500 MB of memory)');
+  Writeln('  -1 .. -15            rr: lz6''s level (default -', PLC_LEVEL_DEFAULT, '; from -7 on, up to ~700 MB of memory)');
   Writeln('  -1 .. -5             r: lzocm''s level (default -', CM_LEVEL_DEFAULT, '; -1 ~2 MB/s, -3 ~0.4 MB/s, -5 ~0.1 MB/s)');
   Writeln('  --crc32              a: CRC-32 checksums instead of Adler-32 (as lzop --crc32)');
   Writeln('  --filter=N           a: byte delta filter of stride N (1..16), as lzop');

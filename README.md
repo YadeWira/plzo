@@ -21,7 +21,7 @@ plzo a file          # -> file.lzo, the very file lzop -3 writes
 plzo x file.lzo      # -> file, every checksum verified before it takes its name
 plzo pc file.lzo     # -> file.lzo.plpc: its LZO blocks undone, for an archiver
 plzo x file.lzo.plpc # -> file.lzo, byte for byte, its BLAKE3 verified
-plzo rr file.lzo     # -> file.lzo.plc: the .plpc compressed by lz6 (-1 .. -13)
+plzo rr file.lzo     # -> file.lzo.plc: the .plpc compressed by lz6 (-1 .. -15)
 plzo x file.lzo.plc  # -> file.lzo, byte for byte
 plzo r file.lzo      # -> file.lzo.plr: the .lzo compressed as it is by lzocm (-1 .. -5)
 plzo x file.lzo.plr  # -> file.lzo, byte for byte, its BLAKE3 verified
@@ -127,10 +127,10 @@ to `-9`) recompress at about 1.3 MB/s.
 
 `plzo rr` does both steps itself: the `.plpc` compressed by lz6, in a `.plc`
 ([doc/FORMAT-PLC.md](doc/FORMAT-PLC.md)). A 48 MB tar of text compressed
-by `lzop -3` (14,005,619 B) gives 6,434,414 B at `rr -5` (2.7 s) and
-5,924,250 B at `rr -9` (14 s); one of binaries (18,481,455 B), 9,414,224
-and 8,578,990 B. `xz -9` on their `.plpc` still does better (5,447,768 and
-7,407,208 B): lz6 is the fast one to decompress (~0.5 s for either).
+by `lzop -3` (14,005,619 B) gives 6,402,862 B at `rr -5` and
+5,367,948 B at `rr -15` (about a minute); one of binaries (18,481,455 B),
+9,306,362 and 7,345,085 B. At `-15` it is a little smaller than `xz -9` on
+their `.plpc` (5,447,768 and 7,407,208 B).
 
 `plzo r` compresses the `.lzo` as it is, with lzocm: a context-mixing model
 of the LZO1X stream itself (a match's offset coded as its first bytes and
@@ -142,13 +142,14 @@ which doubles its time unless `--no-verify`):
 | | what it does | text `.lzo` 14,005,619 B | binaries `.lzo` 18,481,455 B | `x` | memory |
 |---|---|---|---|---|---|
 | `pc` | LZO blocks undone, for an archiver | `.plpc` 48,001,937 B, 0.5 s | `.plpc` 48,001,937 B, 0.6 s | 0.4 s | ~25 MB |
-| `rr -9` | the `.plpc` by lz6 | 5,924,250 B, 14 s | 8,578,990 B, 11 s | ~0.5 s | 450-510 MB |
+| `rr -9` | the `.plpc` by lz6 | 5,795,877 B, 25 s | 8,395,534 B, 20 s | ~1 s | 640-690 MB |
 | `r -1` | the `.lzo` by lzocm | 7,034,431 B, 6 s | 10,929,683 B, 9 s | as `r` | 80-85 MB |
 | `r -3` (default) | | 5,535,491 B, 40 s | 7,829,339 B, 48 s | as `r` | 170-175 MB |
 | `r -5` | | 4,204,254 B, 179 s | 6,411,639 B, 210 s | as `r` | 600 MB |
 
-`r` is the smallest and the slowest both ways (0.1 to 2 MB/s); `rr` the
-fast one to decompress; `pc` leaves the compression to an archiver.
+`r -4` and `-5` give the smallest files; `r` is slow both ways (0.1 to
+2 MB/s), and `rr -14` is already smaller than the default `r -3` here
+(5,391,655 and 7,357,784 B); `rr` is the fast one to decompress; `pc` leaves the compression to an archiver.
 
 In zpaq-std, `-sa` with plzo's `lzop0` codec stores lzop files with their
 LZO blocks undone, modelled by zpaq's context mixing and rebuilt byte for

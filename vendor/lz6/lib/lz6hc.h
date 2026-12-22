@@ -116,6 +116,14 @@ int LZ6_compress_HC_extStateHC(void* state, const char* src, char* dst, int srcS
    non-zero value returned by `cb`. */
 typedef int (*LZ6HC_seq_cb)(void* opaque, size_t lit_len, size_t match_len, size_t offset);
 
+/* ---- INTERNAL: hooks for lz6's own seq codec (lib/entropy/lz6seq.c) -------------------------------------------
+ * Everything from here to the matching END INTERNAL line (LZ6HC_SP_LEN, LZ6HC_seqPrice, LZ6HC_setSeqPrice,
+ * LZ6HC_noXrep, LZ6HC_getSeqSearch, LZ6HC_setSeqSearch, LZ6HC_seqLevelIsOptimal, LZ6HC_SEQ_PRE_LEVEL,
+ * LZ6HC_SEQ_RC_ROW, LZ6HC_seqFast1Params, LZ6HC_seqFast1Opts) is not part of the API. It is declared here only so
+ * that lz6seq.c can drive the match finder, and it changes with the seq codec: no API or ABI stability between
+ * versions, whatever the soname says (LZ6HC_seqPrice gained fields in the middle in 2.2.0, and liblz6.so.2 stayed).
+ * Do not use it from outside lz6; use LZ6_compress_seq / LZ6_compress_seq_opt (lz6seq.h) instead. */
+
 /* Entropy-aware prices for the optimal parser (seq path). Units are 1/16
  * bit. ll[n] / ml[n]: cost of coding a literal length n / match length n
  * (symbol + extra bits), saturating at LZ6HC_SP_LEN; of[b*8 + (offset & 7)]:
@@ -127,16 +135,32 @@ typedef int (*LZ6HC_seq_cb)(void* opaque, size_t lit_len, size_t match_len, size
 typedef struct LZ6HC_seqPrice_s {
     unsigned lit;
     unsigned rep0;
+    unsigned rep1, rep2;   /* the rep1 / rep2 symbols' own prices (levels 14-15: = rep0) */
     unsigned of[25 * 8];
     unsigned ll[LZ6HC_SP_LEN + 1];
     unsigned ml[LZ6HC_SP_LEN + 1];
+    /* optional: the cost of each literal by its position, as a running sum (litpre[i] = cost of the bytes
+     * litbase[0 .. i-1], 1/16 bit, modulo 2^32: only differences are used). NULL: every literal costs `lit`. */
+    const unsigned* litpre;
+    const unsigned char* litbase;
+    /* optional: one price per window of 2^tablog bytes from litbase (a match is priced by the window where its
+     * literal run ends); NULL: this one for the whole block */
+    const struct LZ6HC_seqPrice_s* tab;
+    unsigned tablog;
 } LZ6HC_seqPrice;
 void LZ6HC_setSeqPrice(void* state, const LZ6HC_seqPrice* sp);
+void LZ6HC_noXrep(void* state);   /* parse with the v2.1.0 rep handling (no extra rep candidates) */
+/* the optimal parsers' search (searchNum, sufficientLength, fullSearch) of a seq context: get, and set (the parses that only feed the
+ * refinement prices can search less than the last one) */
+void LZ6HC_getSeqSearch(const void* state, unsigned* sn, unsigned* suf, unsigned* fs);
+void LZ6HC_setSeqSearch(void* state, unsigned sn, unsigned suf, unsigned fs);
 /* 1 when seq level `level` runs the optimal (DP) parser */
 int LZ6HC_seqLevelIsOptimal(int level);
 /* compression level that makes LZ6_alloc_mem_HC_seq load the price
  * pre-parse parameters (LZ6HC_seqPreParameters) */
 #define LZ6HC_SEQ_PRE_LEVEL (-1)
+/* Seq codec: the parse rows of levels 14 and 15 (adaptive blocks), LZ6HC_SEQ_RC_ROW and the next. */
+#define LZ6HC_SEQ_RC_ROW 16
 /* 1 when seq level `level` uses the single-pass fast parser (lz6seq.c
  * fast1_parse); fills its hash log, hashed bytes and window log */
 int LZ6HC_seqFast1Params(int level, unsigned* hashLog, unsigned* hashBytes, unsigned* windowLog);
@@ -144,6 +168,8 @@ int LZ6HC_seqFast1Params(int level, unsigned* hashLog, unsigned* hashBytes, unsi
  * whether rep1/rep2 are probed right after a match (fullSearch) and how many positions at each end of a
  * match are indexed (1..3: hashLog3) */
 void LZ6HC_seqFast1Opts(int level, unsigned* ways, unsigned* rep3, unsigned* insPairs);
+/* ---- END INTERNAL (hooks for lz6seq.c) ---------------------------------------------------------------------- */
+
 int LZ6HC_compress_sequences(void* state, const char* src, size_t srcSize,
                               LZ6HC_seq_cb cb, void* opaque);
 

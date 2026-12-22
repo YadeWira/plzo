@@ -85,11 +85,11 @@ doubles the time:
 | `r -3` | 5,535,491 | 40 s | 7,829,339 | 48 s | 170-175 MB |
 | `r -4` | 4,484,745 | 87 s | 6,755,263 | 99 s | 195-205 MB |
 | `r -5` | 4,204,254 | 179 s | 6,411,639 | 210 s | 600 MB |
-| for comparison: `rr -9` | 5,924,250 | 14 s | 8,578,990 | 11 s | 450-510 MB |
-| `rr -13` | 5,711,072 | 65 s | 8,488,472 | 60 s | 450-510 MB |
+| for comparison: `rr -9` | 5,795,877 | 25 s | 8,395,534 | 20 s | 640-690 MB |
+| `rr -14` | 5,391,655 | 45 s | 7,357,784 | 80 s | 480-560 MB |
 
-`-3` is the default: it is the first level smaller than `rr`'s best on
-both tars (`-2` loses to `rr -13` on both); `-4` takes twice its
+`-3` is the default. `rr -14` and `-15` (lz6 2.5.0) are smaller than it on
+both tars and far faster to extract: it takes `-4` to beat them. `-4` takes twice `-3`'s
 time for 14 % (binaries) to 19 % (text) less, `-5` four to five times for
 18 % to 24 % less and 600 MB. `x` costs what `r --no-verify` costs (the model is
 symmetric): 38 s for the text `-3`, 45 s for the binaries.

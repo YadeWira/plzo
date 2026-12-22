@@ -264,10 +264,10 @@ fi
 echo "--- rr and .plc"
 mkdir -p "$W/rr"
 if [[ "$("$PLZO" --version)" == *"lz6: 2"* ]]; then
-check "pc on levels 1, 5 and 13 and lzop -1/-9 files: x gives back the very same .lzo" bash -c '
+check "pc on levels 1, 5, 13 and 15 and lzop -1/-9 files: x gives back the very same .lzo" bash -c '
   for o in -1 -9; do
     rm -rf "$W/rr/lv" && "$PLZO" a -q $o "$W/in/text.txt" "$W/in/block1" -o "$W/rr/lv/" || exit 1
-    for l in -1 -5 -13; do
+    for l in -1 -5 -13 -15; do
       "$PLZO" rr -q -f $l "$W"/rr/lv/*.lzo && rm -rf "$W/rr/lv/x" && mkdir "$W/rr/lv/x" &&
       "$PLZO" x -q "$W"/rr/lv/*.plc -o "$W/rr/lv/x/" || exit 1
       for f in text.txt block1; do cmp -s "$W/rr/lv/$f.lzo" "$W/rr/lv/x/$f.lzo" || exit 1; done

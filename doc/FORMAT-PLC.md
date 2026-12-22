@@ -28,7 +28,7 @@ takes its name.
 89 50 4C 43 0D 0A 1A 0A      magic: "\x89PLC\r\n\x1a\n"
 u8   version                 0
 u8   method                  1: lz6
-u8   level                   what it was written at (1 .. 13); information only
+u8   level                   what it was written at (1 .. 15); information only
 u8   reserved                0
 ...  one lz6 frame           its content: the .plpc, from its magic to its trailer
 ```
@@ -54,24 +54,31 @@ with lz6's version (its levels are not frozen), the format does not.
 
 ## Levels
 
-`rr -1` .. `rr -13` are lz6's levels (default `-9`). Two 48 MB tars (text,
+`rr -1` .. `rr -15` are lz6's levels (default `-9`). Two 48 MB tars (text,
 and Linux binaries), compressed by lzop `-3`: `inc.tar.lzo` 14,005,619 B and
-`bin.tar.lzo` 18,481,455 B. `plzo rr` (all of it: `pc`'s work, lz6 and the
-check on its second thread), one file, on a loaded Xeon E5-2697A v4:
+`bin.tar.lzo` 18,481,455 B. `plzo rr` (all of it: `pc`'s work, lz6 2.5.0 and
+the check on its second thread), one file, on a Xeon E5-2697A v4 under a load
+of about 60: the sizes are exact, the times only a rough guide.
 
 | | text `.plc` | time | binaries `.plc` | time | memory |
 |---|---|---|---|---|---|
-| `rr -1` | 6,966,246 | 1.7 s | 10,684,358 | 2.1 s | 190-240 MB |
-| `rr -3` | 6,595,151 | 2.1 s | 9,522,630 | 2.4 s | 190-250 MB |
-| `rr -5` | 6,434,414 | 2.7 s | 9,414,224 | 3.1 s | 230-280 MB |
-| `rr -7` | 6,306,252 | 6.5 s | 8,738,230 | 6.6 s | 450-510 MB |
-| `rr -9` | 5,924,250 | 14 s | 8,578,990 | 11 s | 450-510 MB |
-| `rr -11` | 5,756,501 | 23 s | 8,511,313 | 23 s | 450-510 MB |
-| `rr -13` | 5,711,072 | 65 s | 8,488,472 | 60 s | 450-510 MB |
+| `rr -1` | 6,895,693 | 3 s | 10,473,620 | 4 s | 190-250 MB |
+| `rr -3` | 6,565,284 | 8 s | 9,402,512 | 15 s | 190-250 MB |
+| `rr -5` | 6,402,862 | 6 s | 9,306,362 | 5 s | 230-290 MB |
+| `rr -7` | 6,260,524 | 14 s | 8,577,909 | 59 s | 640-690 MB |
+| `rr -9` | 5,795,877 | 25 s | 8,395,534 | 20 s | 640-690 MB |
+| `rr -11` | 5,664,744 | 117 s | 8,348,248 | 127 s | 640-690 MB |
+| `rr -13` | 5,655,816 | 66 s | 8,293,149 | 64 s | 660-730 MB |
+| `rr -14` | 5,391,655 | 45 s | 7,357,784 | 80 s | 480-560 MB |
+| `rr -15` | 5,367,948 | 61 s | 7,345,085 | 118 s | 480-560 MB |
 | for comparison: `xz -9` on the `.lzo` | 10,794,472 | | 11,102,896 | | |
 | `xz -9` on the `.plpc` | 5,447,768 | | 7,407,208 | | |
 
-`x` on a `.plc` takes ~0.5 s and ~70 MB here (lz6's block and tables, and
+Levels 14 and 15 write a kind of lz6 block that lz6 2.1.0 does not read: a
+plzo built with it calls such a `.plc` damaged. `x` is slower on them (2 to 8 s
+here).
+
+`x` on a `.plc` of levels 1 to 13 takes under 1 s and ~70 MB here (lz6's block and tables, and
 the LZO recompression of the `.plpc`, which is what costs time on a
 LZO1X-999 file). lz6's matches reach 32 MiB back and xz's 64 MiB: on a tar
 whose repeats are farther apart than that, xz on the `.plpc` keeps the edge.

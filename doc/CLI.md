@@ -32,7 +32,7 @@ plzo --version, plzo -V      the build, the compiler, the system
 | switch | what it does |
 |---|---|
 | `-1` .. `-9` | `a`: the level, as lzop's: `-1` LZO1X-1(15), `-2`..`-6` LZO1X-1, `-7`..`-9` LZO1X-999 at that level (default `-3`). `--fast` is `-1`, `--best` `-9`, as in lzop (in PJA `--fast` changes nothing) |
-| `-1` .. `-13` | `rr`: lz6's level (default `-9`). `-1`..`-5` take 200-280 MB and seconds; `-7`..`-13` 450-510 MB, and from `-11` on minutes for 50 MB ([FORMAT-PLC.md](FORMAT-PLC.md#levels)) |
+| `-1` .. `-15` | `rr`: lz6's level (default `-9`). `-1`..`-5` take 190-290 MB and seconds; `-7`..`-15` 480-730 MB, and from `-11` on a minute or more for 50 MB ([FORMAT-PLC.md](FORMAT-PLC.md#levels)) |
 | `-1` .. `-5` | `r`: lzocm's level (default `-3`). `-1` ~2 MB/s, `-3` ~0.35 MB/s, `-5` ~0.1 MB/s, each way; 80 to 600 MB resident ([FORMAT-PLR.md](FORMAT-PLR.md#levels)) |
 | `--crc32` | `a`: CRC-32 instead of Adler-32, for the blocks and the header, as `lzop --crc32` |
 | `--filter=N` | `a`: lzop's byte delta filter of stride N (1..16) |
@@ -171,7 +171,7 @@ plzo 0.2.0
 commit: 6026203
 built: 2026/11/28
 fpc: 3.2.2
-c_compiler: lz6 2.1.0 (vendor/lz6, for rr) and lzocm (c/plzo_cm.c, for r) only
+c_compiler: lz6 2.5.0 (vendor/lz6, for rr) and lzocm (c/plzo_cm.c, for r) only
 target: x86_64-linux
 system: Linux 6.12.118+deb13-amd64 x86_64
 cpu: Intel(R) Xeon(R) CPU E5-2697A v4 @ 2.60GHz
@@ -179,7 +179,7 @@ cpu_features: sse2 sse4.1 avx2
 cpu_path: asm
 cpu_paths_supported: plain asm
 asm_decoder: LZO1X, x86-64
-lz6: 2.1.0 (rr, levels 1 .. 13)
+lz6: 2.5.0 (rr, levels 1 .. 15)
 cm: lzocm (r, levels 1 .. 5; path avx2)
 processors: 64
 default_threads: 8

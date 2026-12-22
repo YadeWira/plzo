@@ -23,9 +23,9 @@ uses SysUtils, Classes;
 
 const
   Lz6Built = {$ifdef PLZO_LZ6}True{$else}False{$endif};
-  LZ6_VENDORED = '2.1.0';
+  LZ6_VENDORED = '2.5.0';
   LZ6_LEVEL_MIN = 1;
-  LZ6_LEVEL_MAX = 13;
+  LZ6_LEVEL_MAX = 15;
   { the frame's blocks: lz6's block size 6, 64 MiB. Larger ones gain
     nothing (the sequence codec's matches reach 32 MiB back), smaller
     ones lose what repeats across their boundaries }
@@ -88,6 +88,12 @@ implementation
 {$L lz6seq.o}
 {$L lz6fse.o}
 {$L lz6huf.o}
+{$L lz6hc2_dec.o}
+{$L lz6hc2_enc.o}
+{$L lz6hc2_fast.o}
+{$L lz6hc2_dfast.o}
+{$L lz6hc2_mid.o}
+{$L lz6hc2_opt.o}
 {$ifndef MSWINDOWS}
 {$linklib c}
 {$ifndef DARWIN}{$linklib m}{$endif}
