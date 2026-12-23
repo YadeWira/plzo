@@ -14,7 +14,7 @@ compressor, and a recompressor of what is already in LZO.
 | Component | Status |
 |---|---|
 | CI | [![CI][ciBadge]][ciLink] |
-| Latest release | not released yet (0.2.0) |
+| Latest release | [![release][relBadge]][relLink] |
 
 ```sh
 plzo a file          # -> file.lzo, the very file lzop -3 writes
@@ -79,10 +79,16 @@ Each part, since when, and how it is checked: [What plzo handles][wHandles].
 
 ## Install
 
-Not released yet: build it (below). It runs on Linux (x86-64, x86, arm64),
-macOS (Apple silicon) and Windows (x64, x86), tested by CI on each, and on
-Windows 10 and XP in VMs; every build writes the same bytes (the selftest's
-digest, `555F67FB`, is checked on each): [installing][wInstall],
+Download the archive for your platform from the [releases page][relLink]
+(`SHA256SUMS` beside it), or build it (below). The command comes for Linux
+(x86-64, arm64), macOS (Apple silicon) and Windows (x64); the library and the
+plugins also for 32-bit Linux and Windows. After installing:
+
+```sh
+plzo selftest            # ends with: 0 failures, digest 555F67FB
+```
+
+Every build writes the same bytes: [installing][wInstall],
 [platforms][wPlat]. The command: [doc/CLI.md](doc/CLI.md), and
 [using plzo][wUsing] on the wiki.
 
@@ -242,6 +248,8 @@ compatible with; plzo is not affiliated with the LZO project or its author.
 
 [ciBadge]: https://github.com/YadeWira/plzo/actions/workflows/ci.yml/badge.svg
 [ciLink]: https://github.com/YadeWira/plzo/actions/workflows/ci.yml
+[relBadge]: https://img.shields.io/github/v/release/YadeWira/plzo
+[relLink]: https://github.com/YadeWira/plzo/releases/latest
 [wiki]: https://github.com/YadeWira/plzo/wiki
 [wHandles]: https://github.com/YadeWira/plzo/wiki/What-plzo-handles
 [wInstall]: https://github.com/YadeWira/plzo/wiki/Installing
