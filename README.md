@@ -8,8 +8,8 @@ context-mixing recompressor of lzop files, `c/plzo_cm.c`). It
 reads and writes all nine LZO formats, and its compressors write **the same bytes as
 LZO 2.10**: programs that keep LZO streams and rebuild them by recompressing
 (precompressors such as [ytool](https://github.com/YadeWira/ytool),
-zpaq-std's `-sa`) can drop the GPL library. A cousin of the pack-algorithm
-family: an LZO compressor, and a recompressor of what is already in LZO.
+zpaq-std's `-sa`) can drop the GPL library. It is an LZO
+compressor, and a recompressor of what is already in LZO.
 
 | Component | Status |
 |---|---|
@@ -43,16 +43,24 @@ rule and every compressor decision was found black-box, by observing the
 system `liblzo2` and checking each hypothesis with differential tests
 ([doc/PROVENANCE.md](doc/PROVENANCE.md)).
 
-| Family | Formats | Successor of |
+plzo is the cousin of a family of recompressors that share one rule: the original
+comes back byte for byte, and nothing is written unless it verified.
+
+| Sibling | Formats | Successor of |
 |---|---|---|
-| [PJA](https://github.com/YadeWira/PJA) | JPEG, JPEG-LS and JPEG 2000 | packJPG |
-| [PPA](https://github.com/YadeWira/PPA) | the PNG family | packPNG |
-| [PMPA](https://github.com/YadeWira/PMPA) | MPEG audio | packMP3, packMP2 |
-| [PRA](https://github.com/YadeWira/PRA) | raster images | packPNM |
-| [PAIA](https://github.com/YadeWira/PAIA) | animated images | (new) |
-| [POA](https://github.com/YadeWira/POA) | Ogg | (new) |
-| [PDA](https://github.com/YadeWira/PDA) | documents | (new) |
-| **plzo** (cousin) | LZO: every format, and lzop's `.lzo` | LZO 2.10, as MIT |
+| [PJA](https://github.com/YadeWira/PJA) | JPEG, JPEG-LS and JPEG 2000 | [packJPG](https://github.com/YadeWira/packJPG) |
+| [PMPA](https://github.com/YadeWira/PMPA) | MPEG audio (MP1, MP2, MP3) | [packMP3](https://github.com/YadeWira/packMP3), [packMP2](https://github.com/YadeWira/packMP2) |
+| [PRA](https://github.com/YadeWira/PRA) | raster images (PNM, BMP, TIFF, PSD, HDR, ...) | [packPNM](https://github.com/packjpg/packPNM) |
+| [PPA](https://github.com/YadeWira/PPA) | the PNG family (PNG, APNG, MNG, JNG) | [packPNG](https://github.com/YadeWira/packPNG) |
+| [PAIA](https://github.com/YadeWira/PAIA) | animated images (GIF, WebP, FLI/FLC, ANI, ...) | (new) |
+| [POA](https://github.com/YadeWira/POA) | Ogg (Vorbis, Opus, FLAC, Speex, Theora) | (new) |
+| [PDA](https://github.com/YadeWira/PDA) | documents (PDF, Office, OpenDocument, EPUB, CHM, ...) | (new) |
+| [PZA](https://github.com/YadeWira/PZA) | deflate streams: zip, gzip, zlib | packZIP |
+| [PEA](https://github.com/YadeWira/PEA) | executables (PE, ELF, Mach-O), UPX-packed or not | (new) |
+
+| Cousin | What it does | Why a cousin |
+|---|---|---|
+| **PLZO** | LZO: a compressor (LZO1X) and a recompressor of LZO streams (lzop, kernels and initramfs, squashfs, ...) | a clean-room LZO, byte for byte with LZO 2.10; not a pack* successor |
 
 ## What it handles
 
