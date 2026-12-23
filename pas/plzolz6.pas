@@ -243,6 +243,22 @@ begin
   Result := 0;
 end;
 
+{ newer gcc (16) writes those fprintf calls as fwrite, fputs or fputc }
+function c_fwrite(p: Pointer; size, n: PtrUInt; f: Pointer): PtrUInt; cdecl; public name 'fwrite';
+begin
+  Result := n;
+end;
+
+function c_fputs(s: PAnsiChar; f: Pointer): LongInt; cdecl; public name 'fputs';
+begin
+  Result := 0;
+end;
+
+function c_fputc(c: LongInt; f: Pointer): LongInt; cdecl; public name 'fputc';
+begin
+  Result := c;
+end;
+
 { the stack probe gcc calls before a frame of more than a page: Windows
   grows a thread's stack one guard page at a time, so each page below has
   to be touched in order. rax: the frame's size; every register kept }
