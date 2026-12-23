@@ -7,3 +7,4 @@ handoff.md
 fail_*.bin
 __pycache__/
 handoff.leido-*.md
+dist/
