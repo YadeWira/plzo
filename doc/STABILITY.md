@@ -30,7 +30,7 @@ somebody else's format, and what will be frozen and when.
 
 lzop's format ([FORMAT-LZOP.md](FORMAT-LZOP.md)). `plzo a` writes what
 lzop 1.04 writes for the same options and the same name, mode and mtime
-(byte for byte where the compressor is exact: `-1` to `-6`), and `plzo x`
+(byte for byte: `-1` to `-9`), and `plzo x`
 reads every file lzop writes. Not plzo's to change.
 
 ## plzo's own formats: not frozen yet
