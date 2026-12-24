@@ -1,6 +1,6 @@
 # What does not change
 
-plzo is at 0.2.0. Nothing here is frozen yet in the family's sense (a
+plzo is at 0.2.1. Nothing here is frozen yet in the family's sense (a
 format is frozen in a 0.9.x, and 1.0.0 comes with 7-Zip method IDs of
 plzo's own). This page says what already cannot change, because it is
 somebody else's format, and what will be frozen and when.

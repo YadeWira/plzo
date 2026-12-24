@@ -1,5 +1,5 @@
 # A release's archives, built on each platform plzo supports (the same six as
-# CI), checked, packed by scripts/pack.sh and, for a tag, uploaded to its
+# CI; macOS apart, see its job), checked, packed by scripts/pack.sh and, for a tag, uploaded to its
 # GitHub release with SHA256SUMS. The release is made if it does not exist.
 #
 # A tag v* runs it. By hand without a tag it only builds and keeps the
@@ -31,7 +31,6 @@ jobs:
           - { platform: linux-x86_64, os: ubuntu-24.04 }
           - { platform: linux-x86,    os: ubuntu-24.04 }
           - { platform: linux-arm64,  os: ubuntu-24.04-arm }
-          - { platform: macos-arm64,  os: macos-latest }
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.platform }}
     steps:
@@ -41,7 +40,6 @@ jobs:
       - name: toolchain
         run: |
           case ${{ matrix.platform }} in
-            macos-*) brew install fpc ;;
             linux-x86) sudo apt-get update -q && sudo apt-get install -y gcc-multilib ;;
             *) sudo apt-get update -q && sudo apt-get install -y --no-install-recommends fp-compiler fp-units-rtl ;;
           esac
@@ -168,4 +166,51 @@ jobs:
           mkdir all
           gh release download "$TAG" --dir all --pattern 'plzo-*'
           (cd all && sha256sum plzo-* > SHA256SUMS && cat SHA256SUMS)
+          gh release upload "$TAG" all/SHA256SUMS --clobber
+
+  # macOS is theoretical support: its runners are often not to be had, so the
+  # release never waits for this job. When one does run, its build is checked
+  # against Linux's bytes and added to the release.
+  macos:
+    needs: [determinism, publish]
+    if: ${{ !cancelled() && needs.determinism.result == 'success' && needs.publish.result != 'failure' }}
+    runs-on: macos-latest
+    name: macos-arm64
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG || github.sha }}
+      - run: brew install fpc
+      - name: build and check
+        run: |
+          make
+          make 7z
+          plugins/zpaqstd/build.sh
+          PLZO_COMMIT=$(git rev-parse --short=7 HEAD) make cli
+          build/plzo selftest -q | grep "0 failures, digest 555F67FB"
+          sh scripts/release-check.sh build/plzo > hash.txt; cat hash.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: hash-linux-x86_64
+          path: linux
+      - name: same bytes as Linux
+        run: diff linux/hash.txt hash.txt
+      - name: pack
+        run: scripts/pack.sh macos-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rel-macos-arm64
+          path: dist/*
+      - name: add to the release
+        if: env.TAG != ''
+        run: |
+          gh release upload "$TAG" dist/* --clobber
+          mkdir all
+          gh release download "$TAG" --dir all --pattern 'plzo-*'
+          (cd all && shasum -a 256 plzo-* > SHA256SUMS && cat SHA256SUMS)
           gh release upload "$TAG" all/SHA256SUMS --clobber

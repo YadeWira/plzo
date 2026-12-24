@@ -167,7 +167,7 @@ that path alone.
 ### `plzo --version`
 
 ```
-plzo 0.2.0
+plzo 0.2.1
 commit: 6026203
 built: 2026/11/28
 fpc: 3.2.2

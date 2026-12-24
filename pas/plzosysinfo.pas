@@ -13,7 +13,7 @@ interface
 uses SysUtils, plzoinfo, plzo1x, plzolz6, plzocm;
 
 const
-  PLZO_VERSION = '0.2.0';
+  PLZO_VERSION = '0.2.1';
   ISSUES_URL = 'https://github.com/YadeWira/plzo/issues';
 
 var

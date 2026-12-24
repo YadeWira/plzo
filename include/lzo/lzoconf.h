@@ -12,7 +12,7 @@
 #define LZO_VERSION         0x20a0
 #define LZO_VERSION_STRING  "2.10"
 #define LZO_VERSION_DATE    "Mar 01 2017"
-#define PLZO_VERSION_STRING "0.1.0"
+#define PLZO_VERSION_STRING "0.2.1"
 
 #ifdef __cplusplus
 extern "C" {
