@@ -15,7 +15,8 @@ smaller still, slow both ways ([FORMAT-PLR.md](FORMAT-PLR.md)).
 
 ```
 plzo a [options] FILE...     compress:  notes.txt -> notes.txt.lzo
-plzo pc [options] FILE...    precompress: notes.txt.lzo -> notes.txt.lzo.plpc (its blocks undone)
+plzo pc [options] FILE...    precompress: notes.txt.lzo -> notes.txt.lzo.plpc (its blocks undone);
+                             a squashfs image compressed with LZO too
 plzo rr [options] FILE...    precompress + compress: notes.txt.lzo -> notes.txt.lzo.plc (its .plpc, by lz6)
 plzo r [options] FILE...     recompress: notes.txt.lzo -> notes.txt.lzo.plr (the .lzo as it is, by lzocm)
 plzo x [options] FILE...     extract:   notes.txt.lzo -> notes.txt, pack.tzo -> pack.tar,

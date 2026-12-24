@@ -30,7 +30,7 @@ uses
   {$ifdef UNIX} cthreads, BaseUnix, {$endif}
   {$ifdef MSWINDOWS} Windows, {$endif}
   SysUtils, Classes, plzo, plzofs, plzothread, plzostage, plzoinfo, plzosysinfo, plzotool, plzoreport,
-  plzobench, plzoselftest, plzoconsole, plzo1x, plzoplpc, plzoplc, plzolz6, plzoplr, plzocm, plzocpu;
+  plzobench, plzoselftest, plzoconsole, plzo1x, plzoplpc, plzosqfs, plzoplc, plzolz6, plzoplr, plzocm, plzocpu;
 
 const
   { x refuses an original declared above this by default (--max-output) }
@@ -199,6 +199,7 @@ begin
   Writeln;
   Writeln('usage: plzo a [options] FILE...    compress FILE to FILE.lzo (as lzop writes it)');
   Writeln('       plzo pc [options] FILE...   precompress: x.lzo -> x.lzo.plpc, its LZO blocks undone');
+  Writeln('                                   (a squashfs image compressed with LZO too)');
   Writeln('                                   (rebuilt byte for byte by x; for an archiver to compress)');
   Writeln('       plzo rr [options] FILE...   precompress + compress: x.lzo -> x.lzo.plc, its .plpc');
   Writeln('                                   compressed by lz6');
@@ -946,9 +947,9 @@ begin
     if IsPlpc(inS) then begin Fail(f + ': already a .plpc file'); Exit; end;
     if IsPlc(inS) then begin Fail(f + ': already a .plc file'); Exit; end;
     if IsPlr(inS) then begin Fail(f + ': already a .plr file'); Exit; end;
-    if not IsLzop(inS) then begin
-      if plc then Fail(f + ': not a .lzo file (rr takes lzop''s files)')
-      else Fail(f + ': not a .lzo file (pc takes lzop''s files)');
+    if not IsLzop(inS) and not IsSquashfs(inS) then begin
+      if plc then Fail(f + ': not a .lzo file or a squashfs image (rr takes those)')
+      else Fail(f + ': not a .lzo file or a squashfs image (pc takes those)');
       Exit;
     end;
     if plc and not Lz6Built then begin Fail(f + ': rr: lz6 is not in this build (built with NOLZ6=1)'); Exit; end;
@@ -1053,7 +1054,7 @@ end;
 { a .plpc's structure, walked without recompressing (cheap), before
   anything is rebuilt: the original's size it gives is what --max-output
   is checked against. err: why it does not hold }
-function PlpcCheckFirst(s: TStream; plc: Boolean; out orig: QWord; out err: string): Boolean;
+function PlpcCheckFirst(s: TStream; plc: Boolean; out orig: QWord; out kind: Byte; out err: string): Boolean;
 var st: TPlpcStats; at: Int64; info: TPlcInfo;
 begin
   if plc then Result := PlcScan(s, st, info, err) = PLPC_OK
@@ -1062,6 +1063,7 @@ begin
     if not Result and (at >= 0) then err := err + ' (at byte ' + IntToStr(at) + ')';
   end;
   orig := st.origSize;
+  kind := st.kind;
   statBlocks := st.rebuilt;
   s.Position := 0;
 end;
@@ -1070,13 +1072,13 @@ end;
   takes its name }
 procedure ExtractPlpcOne(const f: string; inS: TFileStream; plc: Boolean);
 var name, path, err: string; kept: RawByteString; o: TOutFile; rc: Integer; written, orig, cap: QWord; fr: TFsResult;
-    whole: Boolean;
+    whole: Boolean; kind: Byte;
 begin
   o := nil;
   try
     { a structure that does not hold goes no further, unless what it gives
       is to be kept }
-    whole := PlpcCheckFirst(inS, plc, orig, err);
+    whole := PlpcCheckFirst(inS, plc, orig, kind, err);
     if not whole and not keepCorrupt then begin Fail(f + ': ' + err); Exit; end;
     if whole then cap := orig else cap := maxOutput;
     if whole and (orig > maxOutput) then begin
@@ -1128,10 +1130,10 @@ begin
 end;
 
 procedure TestPlpcOne(const f: string; inS: TFileStream; plc: Boolean);
-var rc: Integer; written, orig: QWord; err: string;
+var rc: Integer; written, orig: QWord; err: string; kind: Byte;
 begin
   try
-    if not PlpcCheckFirst(inS, plc, orig, err) then begin Fail(f + ': FAILED: ' + err); Exit; end;
+    if not PlpcCheckFirst(inS, plc, orig, kind, err) then begin Fail(f + ': FAILED: ' + err); Exit; end;
     if orig > maxOutput then begin Fail(f + ': FAILED: the original is larger than --max-output'); Exit; end;
     if plc then rc := PlcExtract(inS, nil, orig, written, err)
     else rc := PlpcExtract(inS, nil, orig, written, err);
@@ -1141,7 +1143,7 @@ begin
     JobNode.Num('original_size', written);
     if plc then JobNode.Num('plc_size', inS.Size) else JobNode.Num('plpc_size', inS.Size);
     JobNode.Str('checksums', 'blake3');
-    if not quiet then Say(f + ': OK  ' + Human(written) + ' (the .lzo), BLAKE3 verified');
+    if not quiet then Say(f + ': OK  ' + Human(written) + ' (' + PlpcOriginal(kind) + '), BLAKE3 verified');
   finally
     inS.Free;
   end;
@@ -1149,7 +1151,7 @@ begin
 end;
 
 procedure ListPlpcOne(const f: string; inS: TFileStream; plc: Boolean);
-var st: TPlpcStats; sc: TLzopScan; rc: Integer; err, what, kind: string; at: Int64; info: TPlcInfo;
+var st: TPlpcStats; sc: TLzopScan; rc: Integer; err, what, kind, name: string; at: Int64; info: TPlcInfo;
 begin
   try
     at := -1;
@@ -1174,12 +1176,17 @@ begin
     JobNode.Num('raw_size', st.rawSize);
     JobNode.Str('blake3_128', HashHex(st.hash));
     what := '';
+    if st.kind = PLPC_SQUASHFS then begin
+      JobNode.Str('method', SqfsMethodName(st.sqMethod, st.sqLevel));
+      what := '  ' + SqfsMethodName(st.sqMethod, st.sqLevel);
+    end;
     if PlpcFirstHeader(st, sc) then begin
       JobNode.Str('method', MethodName(sc.header.method));
       JobNode.Num('level', sc.header.level);
       what := '  lzop ' + MethodName(sc.header.method) + ' ' + LevelOption(sc.header.method, sc.header.level);
     end;
-    Say(f + '  .lzo ' + IntToStr(st.origSize) + ' B' + kind + what + ', ' +
+    if st.kind = PLPC_SQUASHFS then name := '  squashfs ' else name := '  .lzo ';
+    Say(f + name + IntToStr(st.origSize) + ' B' + kind + what + ', ' +
         IntToStr(st.rebuilt) + ' block(s) undone, ' + IntToStr(st.rawSize) + ' B kept as they are');
   finally
     inS.Free;

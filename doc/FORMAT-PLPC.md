@@ -1,7 +1,8 @@
 # The `.plpc` file (EXPERIMENTAL, version 0)
 
 `plzo pc FILE.lzo` writes `FILE.lzo.plpc`: the lzop file with its LZO blocks
-undone, so that an archiver (7-Zip, zpaq, xz, zstd...) compresses the data
+undone (a squashfs image compressed with LZO likewise: see
+[squashfs](#squashfs-images)), so that an archiver (7-Zip, zpaq, xz, zstd...) compresses the data
 itself instead of LZO's output. `plzo x FILE.lzo.plpc` rebuilds `FILE.lzo`
 byte for byte. Implementation: `pas/plzoplpc.pas`.
 
@@ -52,6 +53,32 @@ big-endian), the checksums and the compressed bytes. `x` and `t` first walk
 the records without compressing anything: a damaged or cut `.plpc` is
 refused, saying where, and `--max-output` is checked against the trailer's
 size, before any block is rebuilt.
+
+## squashfs images
+
+Since 0.3.0. `pc` and `rr` also take a squashfs 4 image compressed with LZO
+(`mksquashfs -comp lzo`). The same magic and trailer; the body is
+
+```
+"PZ" u8 0 u8 kind (2 = squashfs)
+u8   method      squashfs's LZO algorithm: 0 lzo1x_1, 1 lzo1x_1_11,
+                 2 lzo1x_1_12, 3 lzo1x_1_15, 4 lzo1x_999
+u8   level       1..9 for lzo1x_999 (followed by lzo1x_optimize), else 0
+record*
+```
+
+| tag | record | content |
+|---|---|---|
+| 0 | END | the end of the body |
+| 3 | RAW | `u32 n`, then `n` bytes copied verbatim |
+| 4 | SQBLOCK | `u32 ulen` (1 .. 1 MiB), then `ulen` bytes: a block of the image, data, fragment or metadata, undone. Rebuilt by compressing them with the method and level above; the image's own lengths are in the RAW bytes around it and in its tables |
+
+The blocks are found through the image's own tables (`pas/plzosqfs.pas`).
+The golden rule is the same: a block is undone only when it recompresses to
+its own bytes, and anything else, an unreadable table included, stays RAW.
+Method and level are the image's compressor options (LZO1X-999 level 8 when
+it has none). plzo 0.2.x does not read this kind of `.plpc`, and the `-sa`
+codec of zpaq-std does not make it.
 
 ## Why not inside a `.lzo`
 

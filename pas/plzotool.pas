@@ -32,7 +32,7 @@ unit plzotool;
 
 interface
 
-uses SysUtils, Classes, plzo, plzoinfo, plzoplpc, plzoplc, plzoplr;
+uses SysUtils, Classes, plzo, plzoinfo, plzoplpc, plzosqfs, plzoplc, plzoplr;
 
 const
   LZOP_MAGIC: array[0..8] of Byte = ($89, $4c, $5a, $4f, $00, $0d, $0a, $1a, $0a);
@@ -564,12 +564,15 @@ begin
       end;
       StageEnter(stNone);
     end;
-    Result.inSize := rd.count;
+    { a squashfs image is read twice (its tables first), so the size is the
+      one the encoder hashed, not the reader's count }
+    Result.inSize := st.inSize;
     Result.outSize := tee.count;
     Result.blocks := st.blocks;
     Result.rebuilt := st.rebuilt;
     if tee.failure <> '' then begin Result.error := 'could not write it: ' + tee.failure; Exit; end;
-    if rc = PLPC_E_NOTLZOP then begin Result.error := 'not a .lzo file'; Exit; end;
+    if rc = PLPC_E_NOTLZOP then begin Result.error := 'not a .lzo file or a squashfs image'; Exit; end;
+    if rc = PLPC_E_INPUT then begin Result.error := st.why; Exit; end;
     if rc = PLPC_E_READ then begin Result.error := 'could not read it'; Exit; end;
     if rc = PLPC_E_NOMEM then begin Result.error := 'out of memory'; Exit; end;
     if (rc = PLPC_E_WRITE) and (Pos('could not write', encErr) = 1) then begin Result.error := encErr; Exit; end;
@@ -593,7 +596,7 @@ begin
       if (v.rc = PLPC_E_NOMEM) and not v.cmp.mismatch then begin
         Result.error := 'out of memory (its check)'; Exit;
       end;
-      if (v.rc <> PLPC_OK) or v.cmp.mismatch or (v.cmp.count <> rd.count) or (verifySrc.Read(extra, 1) <> 0) then begin
+      if (v.rc <> PLPC_OK) or v.cmp.mismatch or (v.cmp.count <> st.inSize) or (verifySrc.Read(extra, 1) <> 0) then begin
         Result.bug := True;
         if v.cmp.mismatch or (v.rc = PLPC_OK) then Result.error := 'its .' + Ext + ' does not rebuild the input'
         else Result.error := 'its .' + Ext + ' does not rebuild (' + v.plpcErr + ')';
@@ -1171,9 +1174,13 @@ end;
 procedure DescribePlpc(const fileName: string; s: TStream; n: TInfoNode; maxOutput: QWord);
 var st: TPlpcStats; sc: TLzopScan; rc: Integer; err, line: string; at: Int64; a: TInfoNode; written: QWord;
 begin
-  n.Str('format', 'plpc (an lzop file with its blocks undone)');
   n.Num('size', s.Size);
   rc := PlpcScan(s, st, err, at);
+  if st.kind = PLPC_SQUASHFS then begin
+    n.Str('format', 'plpc (a squashfs image with its blocks undone)');
+    n.Str('squashfs_method', SqfsMethodName(st.sqMethod, st.sqLevel));
+  end else
+    n.Str('format', 'plpc (an lzop file with its blocks undone)');
   n.Num('version', PLPC_VERSION);
   n.Num('members', st.members);
   n.Num('blocks_undone', st.rebuilt);
@@ -1208,7 +1215,7 @@ begin
     a.Bool('ok', rc = PLPC_OK);
     if rc = PLPC_OK then begin
       a.Num('original_size', written);
-      line := 'rebuilds it: the .lzo, ' + IntToStr(written) + ' B, its BLAKE3 verified';
+      line := 'rebuilds it: ' + PlpcOriginal(st.kind) + ', ' + IntToStr(written) + ' B, its BLAKE3 verified';
     end else begin
       a.Str('error', err);
       line := 'does not rebuild it: ' + err;
@@ -1224,6 +1231,7 @@ begin
   n.Str('format', 'plc (a .plpc compressed by lz6)');
   n.Num('size', s.Size);
   rc := PlcScan(s, st, info, err);
+  if st.kind = PLPC_SQUASHFS then n.Str('squashfs_method', SqfsMethodName(st.sqMethod, st.sqLevel));
   if info.version >= 0 then n.Num('version', info.version);
   if info.method = PLC_METHOD_LZ6 then n.Str('method', 'lz6')
   else if info.method >= 0 then n.Num('method', info.method);
@@ -1262,7 +1270,7 @@ begin
     a.Bool('ok', rc = PLPC_OK);
     if rc = PLPC_OK then begin
       a.Num('original_size', written);
-      line := 'rebuilds it: the .lzo, ' + IntToStr(written) + ' B, its BLAKE3 verified';
+      line := 'rebuilds it: ' + PlpcOriginal(st.kind) + ', ' + IntToStr(written) + ' B, its BLAKE3 verified';
     end else begin
       a.Str('error', err);
       line := 'does not rebuild it: ' + err;

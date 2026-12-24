@@ -21,6 +21,7 @@ plzo a file          # -> file.lzo, the very file lzop -3 writes
 plzo x file.lzo      # -> file, every checksum verified before it takes its name
 plzo pc file.lzo     # -> file.lzo.plpc: its LZO blocks undone, for an archiver
 plzo x file.lzo.plpc # -> file.lzo, byte for byte, its BLAKE3 verified
+plzo pc root.sqfs    # -> root.sqfs.plpc: a squashfs image (LZO) the same way
 plzo rr file.lzo     # -> file.lzo.plc: the .plpc compressed by lz6 (-1 .. -15)
 plzo x file.lzo.plc  # -> file.lzo, byte for byte
 plzo r file.lzo      # -> file.lzo.plr: the .lzo compressed as it is by lzocm (-1 .. -5)

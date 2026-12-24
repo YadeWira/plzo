@@ -20,7 +20,7 @@ unit plzoplpc;
 
 interface
 
-uses SysUtils, Classes, plzo, plzoblake3;
+uses SysUtils, Classes, plzo, plzoblake3, plzosqfs;
 
 const
   PLPC_MAGIC: array[0..7] of Byte = ($89, Ord('P'), Ord('L'), Ord('P'), $0d, $0a, $1a, $0a);
@@ -35,6 +35,10 @@ const
   PLPC_E_WRITE = -3;     { the output refused a write }
   PLPC_E_NOMEM = -4;
   PLPC_E_NOTLZOP = -5;   { pc: the input is not an lzop file }
+  PLPC_E_INPUT = -6;     { pc: a squashfs image plzo cannot take; why is in st.why }
+  { the body's kind }
+  PLPC_LZOP = 1;
+  PLPC_SQUASHFS = 2;
 
 type
   TPlpcStats = record
@@ -47,12 +51,15 @@ type
     origSize: QWord;      { the original's size (from the trailer: x, t, list) }
     hash: THash16;        { and its BLAKE3-128 }
     firstHeader: TBytes;  { the first member's header, verbatim (lzop) }
+    kind: Byte;           { PLPC_LZOP or PLPC_SQUASHFS }
+    sqMethod, sqLevel: Byte;   { squashfs: its LZO algorithm and level }
+    why: string;          { PLPC_E_INPUT }
   end;
 
 function IsPlpc(s: TStream): Boolean;
 
-{ pc: inS is an lzop file from its start. PLPC_E_NOTLZOP if it does not
-  begin with an lzop header plzo reads. }
+{ pc: inS is an lzop file or a squashfs image (seekable) from its start.
+  PLPC_E_NOTLZOP if it is neither. }
 function PlpcEncode(inS, outS: TStream; out st: TPlpcStats): Integer;
 
 { x, t: inS a .plpc from its start; outS gets the original. err: the words
@@ -65,6 +72,9 @@ function PlpcScan(inS: TStream; out st: TPlpcStats; out err: string; out errAt: 
 
 function HashHex(const h: THash16): string;
 
+{ what a body of this kind rebuilds, for messages }
+function PlpcOriginal(kind: Byte): string;
+
 implementation
 
 const
@@ -72,7 +82,7 @@ const
   LZOP_MAGIC9: array[0..8] of Byte = ($89, $4c, $5a, $4f, $00, $0d, $0a, $1a, $0a);
   HDR_MAX = 65535;          { a MEMBER record's length is a u16 }
   RAW_MAX = 1 shl 24;       { RAW records are cut at 16 MiB }
-  BUF_SIZE = 1 shl 20;      { holds a member header, or a block and its headers }
+  BUF_SIZE = (1 shl 20) + 4096;   { holds a member header, or a block and its headers }
 
 type
   EPlpcStop = class(Exception)
@@ -92,6 +102,11 @@ var i: Integer;
 begin
   Result := '';
   for i := 0 to 15 do Result := Result + LowerCase(IntToHex(h[i], 2));
+end;
+
+function PlpcOriginal(kind: Byte): string;
+begin
+  if kind = PLPC_SQUASHFS then Result := 'the squashfs image' else Result := 'the .lzo';
 end;
 
 { ---------- a read buffer: what the parsers look ahead into ---------- }
@@ -268,6 +283,77 @@ end;
 
 { ---------- r ---------- }
 
+{ a squashfs image: its compressed blocks undone, the rest as it is }
+function SqfsEncode(inS, outS: TStream; out st: TPlpcStats): Integer;
+var ib: TInBuf; o: TOut; plan: TSqfsPlan; raw, ud, re: array of Byte; rawLen, i, k: SizeInt;
+    dl, rl: SizeUInt; hash: THash16; why: string;
+
+  procedure FlushRaw;
+  begin
+    if rawLen = 0 then Exit;
+    Out8(o, 3); OutLE(o, rawLen, 4); OutPut(o, @raw[0], rawLen);
+    Inc(st.rawSize, rawLen);
+    rawLen := 0;
+  end;
+
+  { the input up to offset upto (or its end) goes as it is }
+  procedure KeepRawTo(upto: QWord);
+  var n: SizeInt;
+  begin
+    while ib.consumed < upto do begin
+      n := IbFill(ib, 65536);
+      if n = 0 then Exit;
+      if QWord(n) > upto - ib.consumed then n := SizeInt(upto - ib.consumed);
+      if n > RAW_MAX - rawLen then n := RAW_MAX - rawLen;
+      Move(IbPtr(ib)^, raw[rawLen], n);
+      Inc(rawLen, n); IbSkip(ib, n);
+      if rawLen = RAW_MAX then FlushRaw;
+    end;
+  end;
+
+begin
+  st := Default(TPlpcStats);
+  st.kind := PLPC_SQUASHFS;
+  o := Default(TOut); o.s := outS;
+  try
+    if not SqfsReadPlan(inS, plan, why) then begin st.why := why; Exit(PLPC_E_INPUT); end;
+    st.sqMethod := plan.method; st.sqLevel := plan.level;
+    inS.Position := 0;
+    IbInit(ib, inS, True);
+    SetLength(raw, RAW_MAX); SetLength(ud, SQFS_BLOCK_MAX); SetLength(re, PlzoCompressBound(SQFS_BLOCK_MAX));
+    rawLen := 0;
+    OutPut(o, @PLPC_MAGIC[0], 8); Out8(o, PLPC_VERSION);
+    Out8(o, Ord('P')); Out8(o, Ord('Z')); Out8(o, 0); Out8(o, PLPC_SQUASHFS);
+    Out8(o, plan.method); Out8(o, plan.level);
+    for i := 0 to plan.n - 1 do begin
+      KeepRawTo(plan.ext[i].off);
+      k := plan.ext[i].clen;
+      if IbFill(ib, k) < k then Break;
+      Inc(st.blocks);
+      dl := plan.ext[i].cap; rl := Length(re);
+      if (PlzoDecode(pv1X, IbPtr(ib), k, @ud[0], dl) = PLZO_OK) and (dl > 0) and
+         (SqfsCompress(plan.method, plan.level, @ud[0], dl, @re[0], rl) = PLZO_OK) and
+         (rl = SizeUInt(k)) and CompareMem(@re[0], IbPtr(ib), k) then begin
+        FlushRaw;
+        Out8(o, 4); OutLE(o, dl, 4); OutPut(o, @ud[0], dl);
+        Inc(st.rebuilt); Inc(st.undoneSize, dl);
+        IbSkip(ib, k);
+      end;                                     { else it stays for the next RAW }
+    end;
+    KeepRawTo(High(QWord));
+    FlushRaw;
+    Out8(o, 0);
+    hash := ib.h.Final;
+    OutLE(o, ib.total, 8); OutPut(o, @hash[0], 16);
+    st.inSize := ib.total; st.outSize := o.count;
+    st.origSize := ib.total; st.hash := hash;
+    Result := PLPC_OK;
+  except
+    on e: EPlpcStop do Result := e.code;
+    on e: EOutOfMemory do Result := PLPC_E_NOMEM;
+  end;
+end;
+
 function PlpcEncode(inS, outS: TStream; out st: TPlpcStats): Integer;
 var ib: TInBuf; o: TOut; raw, ud, re: array of Byte; rawLen: SizeInt;
     avail, hl, hdr, nck, nckD, nckC: SizeInt; method, level: Byte; flags, ulen, clen: LongWord;
@@ -295,7 +381,9 @@ var ib: TInBuf; o: TOut; raw, ud, re: array of Byte; rawLen: SizeInt;
   end;
 
 begin
+  if IsSquashfs(inS) then Exit(SqfsEncode(inS, outS, st));
   st := Default(TPlpcStats);
+  st.kind := PLPC_LZOP;
   raw := nil; ud := nil; re := nil;
   IbInit(ib, inS, True);
   o := Default(TOut); o.s := outS;
@@ -383,7 +471,7 @@ end;
 function Walk(inS, outS: TStream; rebuild: Boolean; out st: TPlpcStats; out err: string;
   out errAt: Int64): Integer;
 var ib: TInBuf; o: TOut; re: array of Byte; avail, hl, k: SizeInt; tag, method, level, nck: Byte;
-    flags, ulen: LongWord; n: QWord; rl: SizeUInt; h8: array[0..7] of Byte; got: THash16; haveMember: Boolean;
+    flags, ulen: LongWord; kind: Byte; n: QWord; rl: SizeUInt; h8: array[0..7] of Byte; got: THash16; haveMember: Boolean;
 
   procedure Bad(const why: string);
   begin
@@ -405,15 +493,27 @@ begin
   method := 0; level := 0; haveMember := False;
   try
     try
-      if rebuild then SetLength(re, PlzoCompressBound(LZOP_BLOCK));
+      if rebuild then SetLength(re, PlzoCompressBound(SQFS_BLOCK_MAX));
       avail := IbFill(ib, PLPC_HEAD);
       if (avail < 8) or not CompareMem(IbPtr(ib), @PLPC_MAGIC[0], 8) then Bad('not a .plpc file');
       if (avail < PLPC_HEAD) then Bad('cut short in its header');
       if IbPtr(ib)[8] <> PLPC_VERSION then
         Bad('a .plpc of version ' + IntToStr(IbPtr(ib)[8]) + ', which this plzo does not read');
-      if (IbPtr(ib)[9] <> Ord('P')) or (IbPtr(ib)[10] <> Ord('Z')) or (IbPtr(ib)[11] <> 0) or (IbPtr(ib)[12] <> 1) then
+      if (IbPtr(ib)[9] <> Ord('P')) or (IbPtr(ib)[10] <> Ord('Z')) or (IbPtr(ib)[11] <> 0) then
         Bad('damaged header');
+      kind := IbPtr(ib)[12];
+      if (kind <> PLPC_LZOP) and (kind <> PLPC_SQUASHFS) then
+        Bad('a .plpc of kind ' + IntToStr(kind) + ', which this plzo does not read');
+      st.kind := kind;
       IbSkip(ib, PLPC_HEAD);
+      if kind = PLPC_SQUASHFS then begin
+        Need(2, 'its header');
+        method := IbPtr(ib)[0]; level := IbPtr(ib)[1];
+        if (method > SQFS_LZO1X_999) or ((method = SQFS_LZO1X_999) <> (level <> 0)) or (level > 9) then
+          Bad('damaged header');
+        st.sqMethod := method; st.sqLevel := level;
+        IbSkip(ib, 2);
+      end;
       repeat
         Need(1, 'its records');
         tag := IbPtr(ib)^;
@@ -423,6 +523,7 @@ begin
                Break;
              end;
           1: begin
+               if kind <> PLPC_LZOP then Bad('damaged: a record of another kind');
                Need(3, 'a member header');
                hl := Le(IbPtr(ib) + 1, 2);
                Need(3 + hl, 'a member header');
@@ -452,6 +553,21 @@ begin
                  OutPut(o, @re[0], rl);
                end;
                IbSkip(ib, 6 + 4 * nck + SizeInt(ulen));
+             end;
+          4: begin
+               if kind <> PLPC_SQUASHFS then Bad('damaged: a record of another kind');
+               Need(5, 'a block');
+               ulen := LongWord(Le(IbPtr(ib) + 1, 4));
+               if (ulen = 0) or (ulen > SQFS_BLOCK_MAX) then Bad('damaged block record');
+               Need(5 + SizeInt(ulen), 'a block');
+               Inc(st.blocks); Inc(st.rebuilt); Inc(st.undoneSize, ulen);
+               if rebuild then begin
+                 rl := Length(re);
+                 if SqfsCompress(method, level, IbPtr(ib) + 5, ulen, @re[0], rl) <> PLZO_OK then
+                   Bad('a block that does not compress');
+                 OutPut(o, @re[0], rl);
+               end;
+               IbSkip(ib, 5 + SizeInt(ulen));
              end;
           3: begin
                Need(5, 'a raw record');

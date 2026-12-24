@@ -1,6 +1,6 @@
 #!/bin/bash
 # The plzo command, from the outside (after PJA's pas/tests/cli.sh, MIT):
-# round trips, lzop compatibility, pc and .plpc, rr and .plc, r and .plr, existing outputs, links, damage, a write
+# round trips, lzop compatibility, pc and .plpc (lzop files and squashfs images), rr and .plc, r and .plr, existing outputs, links, damage, a write
 # cut short, every usage error; t, info, report and its privacy, bench,
 # selftest, --stats and --json.
 #
@@ -516,6 +516,26 @@ check "a missing input among others: rc 1, the others go through" bash -c "
 check "a directory as input: rc 1, says so" bash -c "'$PLZO' a '$W/in' 2>&1 | grep -q 'is a directory'"
 check "the output cannot be written (/dev/full): rc 1, says so" bash -c "
   [ -e /dev/full ] || exit 0; '$PLZO' list '$W/lzo/text.txt.lzo' > /dev/full 2> '$W/s/full.txt'; r=\$?; [ \$r -eq 1 ] && grep -q 'could not write the output' '$W/s/full.txt'"
+
+echo "--- pc and rr on squashfs images"
+DATA=$(realpath "$(dirname "$0")/data"); export DATA; mkdir -p "$W/sq"
+check "pc, x: both images back byte for byte, their blocks undone" bash -c "
+  for f in lzo999 lzo1x1; do
+    '$PLZO' pc '$DATA'/\$f.sqfs -o '$W/sq/'\$f.plpc | grep -q 'block(s) undone' &&
+    '$PLZO' x -q '$W/sq/'\$f.plpc -o '$W/sq/'\$f.back && cmp -s '$DATA'/\$f.sqfs '$W/sq/'\$f.back || exit 1
+  done"
+check "  rr and x too; the .plc is smaller than the image" bash -c "
+  '$PLZO' rr -q '$DATA/lzo999.sqfs' -o '$W/sq/a.plc' && '$PLZO' x -q '$W/sq/a.plc' -o '$W/sq/rr.back' &&
+  cmp -s '$DATA/lzo999.sqfs' '$W/sq/rr.back' && [ \$(stat -c%s '$W/sq/a.plc') -lt \$(stat -c%s '$DATA/lzo999.sqfs') ]"
+check "  t, list and info say it is a squashfs image" bash -c "
+  '$PLZO' t '$W/sq/lzo999.plpc' | grep -q 'the squashfs image' &&
+  '$PLZO' list '$W/sq/lzo999.plpc' | grep -q 'squashfs .*lzo1x_999 level 8' &&
+  '$PLZO' info '$W/sq/lzo1x1.plpc' | grep -q 'squashfs_method: lzo1x_1'"
+check "  another compressor: rc 1, says so, nothing written" bash -c "
+  '$PLZO' pc '$DATA/gzip-head.sqfs' -o '$W/sq/g.plpc' 2>&1 | grep -q 'not compressed with LZO' && [ ! -e '$W/sq/g.plpc' ]"
+head -c 700 "$DATA/lzo999.sqfs" > "$W/sq/cut.sqfs"
+check "  a cut image: rc 1, nothing written" bash -c "
+  [ \$(rc '$PLZO' pc '$W/sq/cut.sqfs') -eq 1 ] && [ ! -e '$W/sq/cut.sqfs.plpc' ]"
 
 echo "$cells cells, $failures failed"
 [ "$failures" -eq 0 ]
