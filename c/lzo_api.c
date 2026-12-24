@@ -76,10 +76,17 @@ int lzo1x_decompress(SRC, lzo_voidp w)      { (void)w; return DEC1X(src, src_len
 int lzo1x_decompress_safe(SRC, lzo_voidp w) { (void)w; return DEC1X(src, src_len, dst, dst_len); }
 int lzo1x_decompress_dict_safe(SRC, lzo_voidp w, const lzo_bytep dict, lzo_uint dict_len)
 { (void)w; return plzo_1x_decode(src, src_len, dst, dst_len, dict, dict ? dict_len : 0, 1); }
-/* lzo1x_optimize(c, clen, orig, &olen, wrk): rewrites c in place; orig holds the
-   uncompressed data, *olen its length. */
+/* lzo1x_optimize(c, clen, out, &olen, wrk): rewrites c in place. As in liblzo,
+   out is an OUTPUT buffer of *olen bytes: the stream is decompressed into it,
+   *olen becomes the decompressed length, and a stream that does not decompress
+   is left unchanged with the decoder's error. Unlike a plain caller-trusting
+   pass, nothing is written beyond *olen. */
 int lzo1x_optimize(lzo_bytep src, lzo_uint src_len, lzo_bytep dst, lzo_uintp dst_len, lzo_voidp w)
-{ (void)w; return plzo_1x_optimize(src, src_len, dst, *dst_len); }
+{
+    int r = DEC1X(src, src_len, dst, dst_len);
+    (void)w;
+    return r ? r : plzo_1x_optimize(src, src_len, dst, *dst_len);
+}
 
 /* ---- LZO1Y ---- */
 int lzo1y_1_compress(SRC, lzo_voidp w) { return plzo_1y_1_compress(src, src_len, dst, dst_len, w); }
@@ -97,7 +104,11 @@ int lzo1y_decompress_safe(SRC, lzo_voidp w) { (void)w; return plzo_1y_decode(src
 int lzo1y_decompress_dict_safe(SRC, lzo_voidp w, const lzo_bytep dict, lzo_uint dict_len)
 { (void)w; return plzo_1y_decode(src, src_len, dst, dst_len, dict, dict ? dict_len : 0, 1); }
 int lzo1y_optimize(lzo_bytep src, lzo_uint src_len, lzo_bytep dst, lzo_uintp dst_len, lzo_voidp w)
-{ (void)w; return plzo_1y_optimize(src, src_len, dst, *dst_len); }
+{
+    int r = plzo_1y_decode(src, src_len, dst, dst_len, NULL, 0, 1);
+    (void)w;
+    return r ? r : plzo_1y_optimize(src, src_len, dst, *dst_len);
+}
 
 /* ---- LZO1Z ---- */
 int lzo1z_999_compress_level(SRC, lzo_voidp w, const lzo_bytep dict, lzo_uint dict_len, lzo_callback_p cb, int lv)
