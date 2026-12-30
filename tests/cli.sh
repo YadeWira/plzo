@@ -533,6 +533,10 @@ check "  t, list and info say it is a squashfs image" bash -c "
   '$PLZO' info '$W/sq/lzo1x1.plpc' | grep -q 'squashfs_method: lzo1x_1'"
 check "  another compressor: rc 1, says so, nothing written" bash -c "
   '$PLZO' pc '$DATA/gzip-head.sqfs' -o '$W/sq/g.plpc' 2>&1 | grep -q 'not compressed with LZO' && [ ! -e '$W/sq/g.plpc' ]"
+check "  the same bytes with one thread and with eight" bash -c "
+  '$PLZO' pc -q -th 1 '$DATA/lzo999.sqfs' -o '$W/sq/t1.plpc' && '$PLZO' pc -q -th 8 '$DATA/lzo999.sqfs' -o '$W/sq/t8.plpc' &&
+  cmp -s '$W/sq/t1.plpc' '$W/sq/t8.plpc' && '$PLZO' x -q -th 8 '$W/sq/t8.plpc' -o '$W/sq/t8.back' &&
+  cmp -s '$DATA/lzo999.sqfs' '$W/sq/t8.back'"
 head -c 700 "$DATA/lzo999.sqfs" > "$W/sq/cut.sqfs"
 check "  a cut image: rc 1, nothing written" bash -c "
   [ \$(rc '$PLZO' pc '$W/sq/cut.sqfs') -eq 1 ] && [ ! -e '$W/sq/cut.sqfs.plpc' ]"

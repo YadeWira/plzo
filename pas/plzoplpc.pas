@@ -20,7 +20,7 @@ unit plzoplpc;
 
 interface
 
-uses SysUtils, Classes, plzo, plzoblake3, plzosqfs;
+uses SysUtils, Classes, plzo, plzoblake3, plzosqfs, plzosqpool;
 
 const
   PLPC_MAGIC: array[0..7] of Byte = ($89, Ord('P'), Ord('L'), Ord('P'), $0d, $0a, $1a, $0a);
@@ -55,6 +55,11 @@ type
     sqMethod, sqLevel: Byte;   { squashfs: its LZO algorithm and level }
     why: string;          { PLPC_E_INPUT }
   end;
+
+var
+  { threads recompressing one squashfs image's blocks (pc, and rebuilding
+    it); 1: none is made. The bytes do not depend on it }
+  PlpcThreads: Integer = 1;
 
 function IsPlpc(s: TStream): Boolean;
 
@@ -285,8 +290,8 @@ end;
 
 { a squashfs image: its compressed blocks undone, the rest as it is }
 function SqfsEncode(inS, outS: TStream; out st: TPlpcStats): Integer;
-var ib: TInBuf; o: TOut; plan: TSqfsPlan; raw, ud, re: array of Byte; rawLen, i, k: SizeInt;
-    dl, rl: SizeUInt; hash: THash16; why: string;
+var ib: TInBuf; o: TOut; plan: TSqfsPlan; raw: array of Byte; rawLen, i, k, n: SizeInt;
+    hash: THash16; why: string; pool: TSqPool; sl: TSqSlot; gap: QWord;
 
   procedure FlushRaw;
   begin
@@ -296,18 +301,53 @@ var ib: TInBuf; o: TOut; plan: TSqfsPlan; raw, ud, re: array of Byte; rawLen, i,
     rawLen := 0;
   end;
 
-  { the input up to offset upto (or its end) goes as it is }
+  { bytes that go as they are: RAW records of RAW_MAX, whatever the pieces }
+  procedure AddRaw(p: PByte; len: SizeInt);
+  var c: SizeInt;
+  begin
+    while len > 0 do begin
+      c := len;
+      if c > RAW_MAX - rawLen then c := RAW_MAX - rawLen;
+      Move(p^, raw[rawLen], c);
+      Inc(rawLen, c); Inc(p, c); Dec(len, c);
+      if rawLen = RAW_MAX then FlushRaw;
+    end;
+  end;
+
+  procedure EmitOldest;
+  var x: TSqSlot;
+  begin
+    x := pool.Oldest;
+    if x.nomem then raise EPlpcStop.Make(PLPC_E_NOMEM, 'out of memory');
+    AddRaw(@x.gap[0], x.gapLen);
+    if x.ok then begin
+      FlushRaw;
+      Out8(o, 4); OutLE(o, x.dataLen, 4); OutPut(o, @x.data[0], x.dataLen);
+      Inc(st.rebuilt); Inc(st.undoneSize, x.dataLen);
+    end else
+      AddRaw(@x.src[0], x.srcLen);
+    pool.Release;
+  end;
+
+  procedure Drain;
+  begin
+    while not pool.Empty do EmitOldest;
+    sl := pool.Fill;
+    AddRaw(@sl.gap[0], sl.gapLen);
+    sl.gapLen := 0;
+  end;
+
+  { the input up to offset upto (or its end) goes as it is, after the blocks
+    handed over }
   procedure KeepRawTo(upto: QWord);
-  var n: SizeInt;
+  var c: SizeInt;
   begin
     while ib.consumed < upto do begin
-      n := IbFill(ib, 65536);
-      if n = 0 then Exit;
-      if QWord(n) > upto - ib.consumed then n := SizeInt(upto - ib.consumed);
-      if n > RAW_MAX - rawLen then n := RAW_MAX - rawLen;
-      Move(IbPtr(ib)^, raw[rawLen], n);
-      Inc(rawLen, n); IbSkip(ib, n);
-      if rawLen = RAW_MAX then FlushRaw;
+      c := IbFill(ib, 65536);
+      if c = 0 then Exit;
+      if QWord(c) > upto - ib.consumed then c := SizeInt(upto - ib.consumed);
+      AddRaw(IbPtr(ib), c);
+      IbSkip(ib, c);
     end;
   end;
 
@@ -315,42 +355,60 @@ begin
   st := Default(TPlpcStats);
   st.kind := PLPC_SQUASHFS;
   o := Default(TOut); o.s := outS;
+  pool := nil;
   try
-    if not SqfsReadPlan(inS, plan, why) then begin st.why := why; Exit(PLPC_E_INPUT); end;
-    st.sqMethod := plan.method; st.sqLevel := plan.level;
-    inS.Position := 0;
-    IbInit(ib, inS, True);
-    SetLength(raw, RAW_MAX); SetLength(ud, SQFS_BLOCK_MAX); SetLength(re, PlzoCompressBound(SQFS_BLOCK_MAX));
-    rawLen := 0;
-    OutPut(o, @PLPC_MAGIC[0], 8); Out8(o, PLPC_VERSION);
-    Out8(o, Ord('P')); Out8(o, Ord('Z')); Out8(o, 0); Out8(o, PLPC_SQUASHFS);
-    Out8(o, plan.method); Out8(o, plan.level);
-    for i := 0 to plan.n - 1 do begin
-      KeepRawTo(plan.ext[i].off);
-      k := plan.ext[i].clen;
-      if IbFill(ib, k) < k then Break;
-      Inc(st.blocks);
-      dl := plan.ext[i].cap; rl := Length(re);
-      if (PlzoDecode(pv1X, IbPtr(ib), k, @ud[0], dl) = PLZO_OK) and (dl > 0) and
-         (SqfsCompress(plan.method, plan.level, @ud[0], dl, @re[0], rl) = PLZO_OK) and
-         (rl = SizeUInt(k)) and CompareMem(@re[0], IbPtr(ib), k) then begin
-        FlushRaw;
-        Out8(o, 4); OutLE(o, dl, 4); OutPut(o, @ud[0], dl);
-        Inc(st.rebuilt); Inc(st.undoneSize, dl);
+    try
+      if not SqfsReadPlan(inS, plan, why) then begin st.why := why; Exit(PLPC_E_INPUT); end;
+      st.sqMethod := plan.method; st.sqLevel := plan.level;
+      inS.Position := 0;
+      IbInit(ib, inS, True);
+      SetLength(raw, RAW_MAX);
+      rawLen := 0;
+      pool := TSqPool.Create(plan.method, plan.level, True, PlpcThreads);
+      OutPut(o, @PLPC_MAGIC[0], 8); Out8(o, PLPC_VERSION);
+      Out8(o, Ord('P')); Out8(o, Ord('Z')); Out8(o, 0); Out8(o, PLPC_SQUASHFS);
+      Out8(o, plan.method); Out8(o, plan.level);
+      for i := 0 to plan.n - 1 do begin
+        if pool.Full then EmitOldest;
+        sl := pool.Fill;
+        { a short gap travels with the block; a long one waits its turn }
+        gap := 0;
+        if plan.ext[i].off > ib.consumed then gap := plan.ext[i].off - ib.consumed;
+        if gap > SQ_GAP_MAX then begin
+          Drain;
+          KeepRawTo(plan.ext[i].off);
+          sl := pool.Fill;
+        end else
+          while ib.consumed < plan.ext[i].off do begin
+            n := IbFill(ib, 65536);
+            if n = 0 then Break;
+            if QWord(n) > plan.ext[i].off - ib.consumed then n := SizeInt(plan.ext[i].off - ib.consumed);
+            Move(IbPtr(ib)^, sl.gap[sl.gapLen], n);
+            Inc(sl.gapLen, n); IbSkip(ib, n);
+          end;
+        k := plan.ext[i].clen;
+        if IbFill(ib, k) < k then Break;
+        Inc(st.blocks);
+        Move(IbPtr(ib)^, sl.src[0], k);
+        sl.srcLen := k; sl.cap := plan.ext[i].cap;
         IbSkip(ib, k);
-      end;                                     { else it stays for the next RAW }
+        pool.Start;
+      end;
+      Drain;
+      KeepRawTo(High(QWord));
+      FlushRaw;
+      Out8(o, 0);
+      hash := ib.h.Final;
+      OutLE(o, ib.total, 8); OutPut(o, @hash[0], 16);
+      st.inSize := ib.total; st.outSize := o.count;
+      st.origSize := ib.total; st.hash := hash;
+      Result := PLPC_OK;
+    except
+      on e: EPlpcStop do Result := e.code;
+      on e: EOutOfMemory do Result := PLPC_E_NOMEM;
     end;
-    KeepRawTo(High(QWord));
-    FlushRaw;
-    Out8(o, 0);
-    hash := ib.h.Final;
-    OutLE(o, ib.total, 8); OutPut(o, @hash[0], 16);
-    st.inSize := ib.total; st.outSize := o.count;
-    st.origSize := ib.total; st.hash := hash;
-    Result := PLPC_OK;
-  except
-    on e: EPlpcStop do Result := e.code;
-    on e: EOutOfMemory do Result := PLPC_E_NOMEM;
+  finally
+    pool.Free;
   end;
 end;
 
@@ -470,7 +528,7 @@ end;
   list and info (nothing recompressed, nothing written) }
 function Walk(inS, outS: TStream; rebuild: Boolean; out st: TPlpcStats; out err: string;
   out errAt: Int64): Integer;
-var ib: TInBuf; o: TOut; re: array of Byte; avail, hl, k: SizeInt; tag, method, level, nck: Byte;
+var ib: TInBuf; o: TOut; re: array of Byte; pool: TSqPool; sl: TSqSlot; avail, hl, k: SizeInt; tag, method, level, nck: Byte;
     flags, ulen: LongWord; kind: Byte; n: QWord; rl: SizeUInt; h8: array[0..7] of Byte; got: THash16; haveMember: Boolean;
 
   procedure Bad(const why: string);
@@ -484,16 +542,38 @@ var ib: TInBuf; o: TOut; re: array of Byte; avail, hl, k: SizeInt; tag, method, 
     if IbFill(ib, k) < k then Bad('cut short in ' + what);
   end;
 
+  { squashfs: the oldest block handed over, with what came before it }
+  procedure EmitOldest;
+  var x: TSqSlot;
+  begin
+    x := pool.Oldest;
+    if x.nomem then raise EPlpcStop.Make(PLPC_E_NOMEM, 'out of memory');
+    OutPut(o, @x.gap[0], x.gapLen);
+    if not x.ok then Bad('a block that does not compress');
+    OutPut(o, @x.re[0], x.reLen);
+    pool.Release;
+  end;
+
+  procedure Drain;
+  var x: TSqSlot;
+  begin
+    if pool = nil then Exit;
+    while not pool.Empty do EmitOldest;
+    x := pool.Fill;
+    OutPut(o, @x.gap[0], x.gapLen);
+    x.gapLen := 0;
+  end;
+
 begin
   st := Default(TPlpcStats); err := ''; errAt := -1;
-  re := nil;
+  re := nil; pool := nil;
   IbInit(ib, inS, False);
   o := Default(TOut); o.s := outS; o.hashOut := rebuild;
   if rebuild then o.h.Init;
   method := 0; level := 0; haveMember := False;
   try
     try
-      if rebuild then SetLength(re, PlzoCompressBound(SQFS_BLOCK_MAX));
+      if rebuild then SetLength(re, PlzoCompressBound(LZOP_BLOCK));
       avail := IbFill(ib, PLPC_HEAD);
       if (avail < 8) or not CompareMem(IbPtr(ib), @PLPC_MAGIC[0], 8) then Bad('not a .plpc file');
       if (avail < PLPC_HEAD) then Bad('cut short in its header');
@@ -513,12 +593,14 @@ begin
           Bad('damaged header');
         st.sqMethod := method; st.sqLevel := level;
         IbSkip(ib, 2);
+        if rebuild then pool := TSqPool.Create(method, level, False, PlpcThreads);
       end;
       repeat
         Need(1, 'its records');
         tag := IbPtr(ib)^;
         case tag of
           0: begin
+               Drain;
                IbSkip(ib, 1);
                Break;
              end;
@@ -562,10 +644,11 @@ begin
                Need(5 + SizeInt(ulen), 'a block');
                Inc(st.blocks); Inc(st.rebuilt); Inc(st.undoneSize, ulen);
                if rebuild then begin
-                 rl := Length(re);
-                 if SqfsCompress(method, level, IbPtr(ib) + 5, ulen, @re[0], rl) <> PLZO_OK then
-                   Bad('a block that does not compress');
-                 OutPut(o, @re[0], rl);
+                 if pool.Full then EmitOldest;
+                 sl := pool.Fill;
+                 Move((IbPtr(ib) + 5)^, sl.src[0], ulen);
+                 sl.srcLen := ulen;
+                 pool.Start;
                end;
                IbSkip(ib, 5 + SizeInt(ulen));
              end;
@@ -574,12 +657,25 @@ begin
                n := Le(IbPtr(ib) + 1, 4);
                IbSkip(ib, 5);
                Inc(st.rawSize, n);
+               sl := nil;
+               if rebuild and (pool <> nil) then begin
+                 { a short one travels with the next block }
+                 if pool.Full then EmitOldest;
+                 sl := pool.Fill;
+                 if n > QWord(SQ_GAP_MAX - sl.gapLen) then begin
+                   Drain;
+                   sl := nil;
+                 end;
+               end;
                while n > 0 do begin
                  avail := IbFill(ib, BUF_SIZE);
                  if avail = 0 then Bad('cut short in a raw record');
                  k := avail;
                  if QWord(k) > n then k := SizeInt(n);
-                 if rebuild then OutPut(o, IbPtr(ib), k);
+                 if sl <> nil then begin
+                   Move(IbPtr(ib)^, sl.gap[sl.gapLen], k);
+                   Inc(sl.gapLen, k);
+                 end else if rebuild then OutPut(o, IbPtr(ib), k);
                  IbSkip(ib, k); Dec(n, k);
                end;
              end;
@@ -612,6 +708,7 @@ begin
       on e: EOutOfMemory do begin Result := PLPC_E_NOMEM; err := 'out of memory'; end;
     end;
   finally
+    pool.Free;
     re := nil;
     st.inSize := ib.consumed;
     st.outSize := o.count;

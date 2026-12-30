@@ -228,7 +228,8 @@ begin
   Writeln('  -o PATH              output name (one input), or directory (ends in / or exists)');
   Writeln('  --output-dir=DIR     output directory');
   Writeln('  -f, --force          replace an existing output (only with something that verified)');
-  Writeln('  -th N, --threads=N   threads (default: the processors, up to 8): several files at once');
+  Writeln('  -th N, --threads=N   threads (default: the processors, up to 8): several files at once,');
+  Writeln('                       or the blocks of one squashfs image (pc, rr, x, t)');
   Writeln('  --max-output=SIZE    x, t: refuse an original above SIZE (4G; K/M/G; 0 = no limit)');
   Writeln('  --keep-corrupt       x: keep output that does not verify as NAME.corrupt');
   Writeln('  --no-verify          a, pc, rr, r: do not read the output back to check it before writing');
@@ -1837,6 +1838,12 @@ begin
   if (command in [cmExtract, cmTest, cmInfo]) and not thGiven then threads := PlrThreads(threads);
   workers := threads;
   if workers > inputs.Count then workers := inputs.Count;
+  { a squashfs image's blocks: the threads left by the files at once, half of
+    them for the check when there is one }
+  if thGiven then PlpcThreads := threads else PlpcThreads := DefaultThreads;
+  if workers > 1 then PlpcThreads := PlpcThreads div workers;
+  if (command in [cmPrecompress, cmRR]) and not noVerify then PlpcThreads := PlpcThreads div 2;
+  if PlpcThreads < 1 then PlpcThreads := 1;
   nextJob := 0; nextPrint := 0;
   ScheduleJobs(workers);
   InitCriticalSection(printLock);
