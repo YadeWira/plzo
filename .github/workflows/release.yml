@@ -52,12 +52,20 @@ jobs:
           make ${CC:+CC=$CC}
           make ${CC:+CC=$CC} 7z
           plugins/zpaqstd/build.sh
-          if [ ${{ matrix.platform }} != linux-x86 ]; then PLZO_COMMIT=$(git rev-parse --short=7 HEAD) make cli; fi
+          c=$(git rev-parse --short=7 HEAD)
+          if [ ${{ matrix.platform }} = linux-x86 ]; then
+            # Ubuntu has no 32-bit FreePascal: build the command in a 32-bit Debian
+            docker run --rm --platform linux/386 -v "$PWD:/src" -w /src i386/debian:bookworm sh -ec "
+              apt-get update -q
+              apt-get install -y -q --no-install-recommends make gcc libc6-dev fp-compiler fp-units-rtl
+              make cli-linux32 FPC=fpc CC32=gcc PLZO_COMMIT=$c"
+          else PLZO_COMMIT=$c make cli; fi
       - name: check
-        if: matrix.platform != 'linux-x86'
         run: |
-          build/plzo selftest -q | grep "0 failures, digest 555F67FB"
-          sh scripts/release-check.sh build/plzo > hash.txt; cat hash.txt
+          exe=build/plzo
+          if [ ${{ matrix.platform }} = linux-x86 ]; then exe=build/plzo32; fi
+          $exe selftest -q | grep "0 failures, digest 555F67FB"
+          sh scripts/release-check.sh $exe > hash.txt; cat hash.txt
       - name: pack
         run: scripts/pack.sh ${{ matrix.platform }}
       - uses: actions/upload-artifact@v4
@@ -65,7 +73,6 @@ jobs:
           name: rel-${{ matrix.platform }}
           path: dist/*
       - uses: actions/upload-artifact@v4
-        if: matrix.platform != 'linux-x86'
         with:
           name: hash-${{ matrix.platform }}
           path: hash.txt

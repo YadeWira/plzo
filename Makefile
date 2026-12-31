@@ -168,6 +168,24 @@ cli-win32: | $(BUILD)
 	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Twin32 -Pi386 -O3 -FU$(BUILD)/fpc-win32 -Fupas -Fipas $$lz6 $$cm $$gcclib -o$(BUILD)/fpc-win32/plzo.exe src/plzo_cli.pas
 	cp $(BUILD)/fpc-win32/plzo.exe $(BUILD)/plzo32.exe
 
+# the command for 32-bit Linux (x86): no assembly decoder; lz6 and lzocm built
+# with CC32 (gcc's multilib), whose libgcc FPC is pointed at. On x86-64 it
+# needs an FPC with the i386-linux units
+CC32 ?= $(CC) -m32
+cli-linux32: | $(BUILD)
+	mkdir -p $(BUILD)/fpc-linux32
+	lz6=""; if [ -z "$(NOLZ6)" ]; then \
+	  mkdir -p $(BUILD)/fpc-linux32/lz6 && for f in $(LZ6SRC); do \
+	    $(CC32) $(LZ6FLAGS) -fno-pie -fno-stack-protector -c $$f -o $(BUILD)/fpc-linux32/lz6/$$(basename $$f .c).o || exit 1; \
+	  done && lz6="-dPLZO_LZ6 -Fo$(BUILD)/fpc-linux32/lz6"; fi; \
+	cm=""; if [ -z "$(NOCM)" ]; then \
+	  mkdir -p $(BUILD)/fpc-linux32/cm && $(CC32) $(CMFLAGS) -fno-pie -fno-stack-protector -c c/plzo_cm.c -o $(BUILD)/fpc-linux32/cm/plzo_cm.o || exit 1; \
+	  cm="-dPLZO_CM -Fo$(BUILD)/fpc-linux32/cm"; fi; \
+	libgcc=$$(dirname "$$($(CC32) -print-libgcc-file-name)"); \
+	libc=$$(dirname "$$($(CC32) -print-file-name=libc.so)"); \
+	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Tlinux -Pi386 -O3 -FU$(BUILD)/fpc-linux32 -Fupas -Fipas -Fl$$libgcc -Fl$$libc $$lz6 $$cm -o$(BUILD)/fpc-linux32/plzo src/plzo_cli.pas
+	cp $(BUILD)/fpc-linux32/plzo $(BUILD)/plzo32
+
 .PHONY: cli test-cli cli-win64 cli-win32 FORCE
 FORCE:
 

@@ -82,8 +82,8 @@ Each part, since when, and how it is checked: [What plzo handles][wHandles].
 
 Download the archive for your platform from the [releases page][relLink]
 (`SHA256SUMS` beside it), or build it (below). The command comes for Linux
-(x86-64, arm64) and Windows (x64, and 32-bit, XP included); the library
-and the plugins also for 32-bit Linux.
+(x86-64, arm64, and 32-bit x86, which needs the 32-bit glibc) and Windows
+(x64, and 32-bit, XP included).
 **macOS (Apple silicon) support is theoretical: untested.**
 Its build may be missing from a release. After installing:
 
@@ -234,6 +234,7 @@ make cli                      # build/plzo (FreePascal 3.2.2, and a C compiler f
                               # and lzocm: NOLZ6=1 builds it without rr, NOCM=1 without r);
                               # make test-cli
 make cli-win64 cli-win32      # the Windows commands, cross-compiled (FPC's Windows units)
+make cli-linux32              # build/plzo32, for 32-bit Linux (FPC's i386 units, gcc -m32)
 make 7z                       # build/plzo7z.so; make test-7z
 plugins/zpaqstd/build.sh      # build/zpaqstd/plzo.so
 python3 tests/test_compat.py  # against the system liblzo2, loaded at run time only

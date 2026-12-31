@@ -318,6 +318,9 @@ var
 
 type
   csize = PtrUInt;
+  { lz6frame.h's structs, laid out as the target's C does: on 32-bit Linux a
+    64-bit field does not widen the struct to a multiple of 8 }
+  {$push}{$PACKRECORDS C}
   TLz6FrameInfo = record
     blockSizeID, blockMode, contentChecksumFlag, frameType: LongInt;
     contentSize: QWord;
@@ -330,6 +333,7 @@ type
     autoFlush: LongWord;
     reserved: array[0..3] of LongWord;
   end;
+  {$pop}
 
 const
   LZ6F_VERSION = 101;
