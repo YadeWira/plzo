@@ -150,7 +150,8 @@ cli-win64: | $(BUILD)
 	cp $(BUILD)/fpc-win64/plzo.exe $(BUILD)/plzo.exe
 
 # the same for 32-bit Windows (XP and up): no assembly decoder; lz6 and lzocm
-# need libgcc (64-bit division), linked from MINGW32's own
+# need libgcc (64-bit division): MINGW32's own, copied beside the objects (FPC
+# on Windows does not find it by the path gcc prints)
 MINGW32 ?= i686-w64-mingw32-gcc
 cli-win32: | $(BUILD)
 	mkdir -p $(BUILD)/fpc-win32
@@ -162,7 +163,8 @@ cli-win32: | $(BUILD)
 	  mkdir -p $(BUILD)/fpc-win32/cm && $(MINGW32) $(CMFLAGS) -c c/plzo_cm.c -o $(BUILD)/fpc-win32/cm/plzo_cm.o || exit 1; \
 	  cm="-dPLZO_CM -Fo$(BUILD)/fpc-win32/cm"; fi; \
 	gcclib=""; if command -v $(MINGW32) >/dev/null; then \
-	  gcclib="-Fl$$(dirname "$$($(MINGW32) -print-libgcc-file-name)")"; fi; \
+	  cp "$$($(MINGW32) -print-libgcc-file-name)" $(BUILD)/fpc-win32/libgcc.a || exit 1; \
+	  gcclib="-Fl$(BUILD)/fpc-win32"; fi; \
 	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Twin32 -Pi386 -O3 -FU$(BUILD)/fpc-win32 -Fupas -Fipas $$lz6 $$cm $$gcclib -o$(BUILD)/fpc-win32/plzo.exe src/plzo_cli.pas
 	cp $(BUILD)/fpc-win32/plzo.exe $(BUILD)/plzo32.exe
 
