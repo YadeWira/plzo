@@ -284,7 +284,7 @@ asm
   pop eax
   pop ecx
 end;
-{$linklib gcc}
+{$linklib libgcc.a}   { by file name: else FPC on Windows looks for a gcc.dll }
 {$else}
 procedure c_chkstk_ms; assembler; nostackframe; public name '___chkstk_ms';
 asm

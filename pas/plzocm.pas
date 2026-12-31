@@ -87,7 +87,7 @@ procedure plzo_cm_avx2_free(p: Pointer); cdecl; external;
   elsewhere. lz6's unit already has the mem* functions when it is in. }
 const HEAP_ZERO_MEMORY = 8;
       CSYM = {$ifdef CPUI386}'_'{$else}''{$endif};   { as in plzolz6 }
-{$ifdef CPUI386}{$linklib gcc}{$endif}
+{$ifdef CPUI386}{$linklib libgcc.a}{$endif}
 
 function c_calloc(n, size: PtrUInt): Pointer; cdecl; public name CSYM + 'calloc';
 begin
