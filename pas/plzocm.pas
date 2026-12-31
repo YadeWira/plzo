@@ -86,8 +86,10 @@ procedure plzo_cm_avx2_free(p: Pointer); cdecl; external;
   that are not touched until the levels write them, as with calloc
   elsewhere. lz6's unit already has the mem* functions when it is in. }
 const HEAP_ZERO_MEMORY = 8;
+      CSYM = {$ifdef CPUI386}'_'{$else}''{$endif};   { as in plzolz6 }
+{$ifdef CPUI386}{$linklib gcc}{$endif}
 
-function c_calloc(n, size: PtrUInt): Pointer; cdecl; public name 'calloc';
+function c_calloc(n, size: PtrUInt): Pointer; cdecl; public name CSYM + 'calloc';
 begin
   if (size <> 0) and (n > High(PtrUInt) div size) then Exit(nil);
   n := n * size;
@@ -95,32 +97,32 @@ begin
   Result := HeapAlloc(GetProcessHeap, HEAP_ZERO_MEMORY, n);
 end;
 
-function c_realloc(p: Pointer; n: PtrUInt): Pointer; cdecl; public name 'realloc';
+function c_realloc(p: Pointer; n: PtrUInt): Pointer; cdecl; public name CSYM + 'realloc';
 begin
   if n = 0 then n := 1;
   if p = nil then Result := HeapAlloc(GetProcessHeap, 0, n)
   else Result := HeapReAlloc(GetProcessHeap, 0, p, n);
 end;
 
-procedure c_free(p: Pointer); cdecl; public name 'free';
+procedure c_free(p: Pointer); cdecl; public name CSYM + 'free';
 begin
   if p <> nil then HeapFree(GetProcessHeap, 0, p);
 end;
 
 {$ifndef PLZO_LZ6}
-function c_memcpy(d, s: Pointer; n: PtrUInt): Pointer; cdecl; public name 'memcpy';
+function c_memcpy(d, s: Pointer; n: PtrUInt): Pointer; cdecl; public name CSYM + 'memcpy';
 begin
   Move(s^, d^, n);
   Result := d;
 end;
 
-function c_memmove(d, s: Pointer; n: PtrUInt): Pointer; cdecl; public name 'memmove';
+function c_memmove(d, s: Pointer; n: PtrUInt): Pointer; cdecl; public name CSYM + 'memmove';
 begin
   Move(s^, d^, n);
   Result := d;
 end;
 
-function c_memset(d: Pointer; c: LongInt; n: PtrUInt): Pointer; cdecl; public name 'memset';
+function c_memset(d: Pointer; c: LongInt; n: PtrUInt): Pointer; cdecl; public name CSYM + 'memset';
 begin
   FillChar(d^, n, Byte(c));
   Result := d;

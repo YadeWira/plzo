@@ -111,9 +111,9 @@ threadvar
   Lz6Oom: Boolean;
 
 const
-  { what C calls a symbol: macOS puts an underscore before C names, and a
-    Pascal "public name" is taken as written }
-  CSYM = {$ifdef DARWIN}'_'{$else}''{$endif};
+  { what C calls a symbol: macOS and 32-bit Windows put an underscore before
+    C names, and a Pascal "public name" is taken as written }
+  CSYM = {$if defined(DARWIN) or (defined(MSWINDOWS) and defined(CPUI386))}'_'{$else}''{$endif};
 
 {$ifndef MSWINDOWS}
 function libc_malloc(n: PtrUInt): Pointer; cdecl; external name 'malloc';
@@ -180,19 +180,19 @@ end;
   leaves only these and the stack probe). Its fprintf calls are in paths
   for debugging and abort: they print nothing here. }
 
-function c_memcpy(d, s: Pointer; n: PtrUInt): Pointer; cdecl; public name 'memcpy';
+function c_memcpy(d, s: Pointer; n: PtrUInt): Pointer; cdecl; public name CSYM + 'memcpy';
 begin
   Move(s^, d^, n);
   Result := d;
 end;
 
-function c_memmove(d, s: Pointer; n: PtrUInt): Pointer; cdecl; public name 'memmove';
+function c_memmove(d, s: Pointer; n: PtrUInt): Pointer; cdecl; public name CSYM + 'memmove';
 begin
   Move(s^, d^, n);
   Result := d;
 end;
 
-function c_memset(d: Pointer; c: LongInt; n: PtrUInt): Pointer; cdecl; public name 'memset';
+function c_memset(d: Pointer; c: LongInt; n: PtrUInt): Pointer; cdecl; public name CSYM + 'memset';
 begin
   FillChar(d^, n, Byte(c));
   Result := d;
@@ -202,7 +202,7 @@ type
   TCCompare = function(a, b: Pointer): LongInt; cdecl;
 
 { Shell sort: lz6 sorts at most a few hundred Huffman leaves }
-procedure c_qsort(base: Pointer; n, size: PtrUInt; cmp: TCCompare); cdecl; public name 'qsort';
+procedure c_qsort(base: Pointer; n, size: PtrUInt; cmp: TCCompare); cdecl; public name CSYM + 'qsort';
 var gap, i, j: PtrUInt; t: array of Byte; b: PByte;
 begin
   if (n < 2) or (size = 0) then Exit;
@@ -223,38 +223,38 @@ begin
   end;
 end;
 
-function c_log2(x: Double): Double; cdecl; public name 'log2';
+function c_log2(x: Double): Double; cdecl; public name CSYM + 'log2';
 begin
   Result := Ln(x) / Ln(2.0);
 end;
 
-procedure c_abort; cdecl; public name 'abort';
+procedure c_abort; cdecl; public name CSYM + 'abort';
 begin
   Halt(3);
 end;
 
-function c_atoi(s: PAnsiChar): LongInt; cdecl; public name 'atoi';
+function c_atoi(s: PAnsiChar): LongInt; cdecl; public name CSYM + 'atoi';
 begin
   Result := 0;
 end;
 
-function c_vfprintf(f, fmt, args: Pointer): LongInt; cdecl; public name '__mingw_vfprintf';
+function c_vfprintf(f, fmt, args: Pointer): LongInt; cdecl; public name CSYM + '__mingw_vfprintf';
 begin
   Result := 0;
 end;
 
 { newer gcc (16) writes those fprintf calls as fwrite, fputs or fputc }
-function c_fwrite(p: Pointer; size, n: PtrUInt; f: Pointer): PtrUInt; cdecl; public name 'fwrite';
+function c_fwrite(p: Pointer; size, n: PtrUInt; f: Pointer): PtrUInt; cdecl; public name CSYM + 'fwrite';
 begin
   Result := n;
 end;
 
-function c_fputs(s: PAnsiChar; f: Pointer): LongInt; cdecl; public name 'fputs';
+function c_fputs(s: PAnsiChar; f: Pointer): LongInt; cdecl; public name CSYM + 'fputs';
 begin
   Result := 0;
 end;
 
-function c_fputc(c: LongInt; f: Pointer): LongInt; cdecl; public name 'fputc';
+function c_fputc(c: LongInt; f: Pointer): LongInt; cdecl; public name CSYM + 'fputc';
 begin
   Result := c;
 end;
@@ -263,6 +263,29 @@ end;
   grows a thread's stack one guard page at a time, so each page below has
   to be touched in order. rax: the frame's size; every register kept }
 {$asmmode intel}
+{$ifdef CPUI386}
+{ the size comes in eax; 64-bit division is libgcc's }
+procedure c_chkstk_ms; assembler; nostackframe; public name '___chkstk_ms';
+asm
+  push ecx
+  push eax
+  lea ecx, [esp + 12]
+  cmp eax, 4096
+  jb @last
+@page:
+  sub ecx, 4096
+  or dword ptr [ecx], 0
+  sub eax, 4096
+  cmp eax, 4096
+  ja @page
+@last:
+  sub ecx, eax
+  or dword ptr [ecx], 0
+  pop eax
+  pop ecx
+end;
+{$linklib gcc}
+{$else}
 procedure c_chkstk_ms; assembler; nostackframe; public name '___chkstk_ms';
 asm
   push rcx
@@ -282,6 +305,7 @@ asm
   pop rax
   pop rcx
 end;
+{$endif}
 
 function c_acrt_iob(i: LongWord): Pointer; cdecl;
 begin
@@ -289,7 +313,7 @@ begin
 end;
 
 var
-  ImpAcrtIob: Pointer; public name '__imp___acrt_iob_func';
+  ImpAcrtIob: Pointer; public name {$ifdef CPUI386}'__imp____acrt_iob_func'{$else}'__imp___acrt_iob_func'{$endif};
 {$endif}
 
 type

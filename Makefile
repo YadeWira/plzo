@@ -149,7 +149,24 @@ cli-win64: | $(BUILD)
 	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Twin64 -O3 -FU$(BUILD)/fpc-win64 -Fupas -Fipas $$asm $$lz6 $$cm -o$(BUILD)/fpc-win64/plzo.exe src/plzo_cli.pas
 	cp $(BUILD)/fpc-win64/plzo.exe $(BUILD)/plzo.exe
 
-.PHONY: cli test-cli cli-win64 FORCE
+# the same for 32-bit Windows (XP and up): no assembly decoder; lz6 and lzocm
+# need libgcc (64-bit division), linked from MINGW32's own
+MINGW32 ?= i686-w64-mingw32-gcc
+cli-win32: | $(BUILD)
+	mkdir -p $(BUILD)/fpc-win32
+	lz6=""; if [ -z "$(NOLZ6)" ] && command -v $(MINGW32) >/dev/null; then \
+	  mkdir -p $(BUILD)/fpc-win32/lz6 && for f in $(LZ6SRC); do \
+	    $(MINGW32) $(LZ6FLAGS) -DLZ6SEQ_NO_DYNAMIC_BMI2 -c $$f -o $(BUILD)/fpc-win32/lz6/$$(basename $$f .c).o || exit 1; \
+	  done && lz6="-dPLZO_LZ6 -Fo$(BUILD)/fpc-win32/lz6"; fi; \
+	cm=""; if [ -z "$(NOCM)" ] && command -v $(MINGW32) >/dev/null; then \
+	  mkdir -p $(BUILD)/fpc-win32/cm && $(MINGW32) $(CMFLAGS) -c c/plzo_cm.c -o $(BUILD)/fpc-win32/cm/plzo_cm.o || exit 1; \
+	  cm="-dPLZO_CM -Fo$(BUILD)/fpc-win32/cm"; fi; \
+	gcclib=""; if command -v $(MINGW32) >/dev/null; then \
+	  gcclib="-Fl$$(dirname "$$($(MINGW32) -print-libgcc-file-name)")"; fi; \
+	PLZO_COMMIT=$(PLZO_COMMIT) $(FPC) -Twin32 -Pi386 -O3 -FU$(BUILD)/fpc-win32 -Fupas -Fipas $$lz6 $$cm $$gcclib -o$(BUILD)/fpc-win32/plzo.exe src/plzo_cli.pas
+	cp $(BUILD)/fpc-win32/plzo.exe $(BUILD)/plzo32.exe
+
+.PHONY: cli test-cli cli-win64 cli-win32 FORCE
 FORCE:
 
 # 7-Zip codec plugin (c/plzo7z.c): the whole library plus 7-Zip's exports,
