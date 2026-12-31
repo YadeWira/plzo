@@ -130,7 +130,7 @@ begin
       t.first := i;
       threads[i] := t;
     except
-      on EThread do begin workers := 0; Break; end;
+      on Exception do begin workers := 0; Break; end;   { EOutOfMemory too }
     end;
   { all or none: a worker's slots are its own }
   if workers = 0 then begin

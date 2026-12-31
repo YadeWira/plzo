@@ -830,7 +830,7 @@ begin
   try
     committer := TCommitter.Create(False);
   except
-    on EThread do committer := nil;
+    on Exception do committer := nil;   { EOutOfMemory too }
   end;
   asyncCommit := committer <> nil;
 end;
@@ -1751,6 +1751,8 @@ begin
     if Result > 2 then Result := 2;
     Exit;
   end;
+  { a 32-bit process has 2 GiB of addresses, however much the machine has }
+  {$ifdef CPU32} if phys > QWord(2) shl 30 then phys := QWord(2) shl 30; {$endif}
   if QWord(Result) > (phys div 2) div per then Result := Integer((phys div 2) div per);
   if Result < 1 then Result := 1;
 end;
@@ -1857,7 +1859,7 @@ begin
     try
       pool[n] := TWorker.Create(False);
     except
-      on EThread do Break;
+      on Exception do Break;   { EOutOfMemory too: fewer workers }
     end;
     Inc(n);
   end;

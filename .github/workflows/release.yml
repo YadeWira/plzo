@@ -89,7 +89,6 @@ jobs:
         with:
           ref: ${{ env.TAG || github.sha }}
       - name: Free Pascal (win32 and win64)
-        if: matrix.platform == 'windows-x64'
         shell: pwsh
         run: |
           $url = 'https://sourceforge.net/projects/freepascal/files/Win32/3.2.2/fpc-3.2.2.win32.and.win64.exe/download'
@@ -110,12 +109,14 @@ jobs:
           plugins/zpaqstd/build.sh dll ${{ matrix.platform == 'windows-x64' && 'win64' || 'win32' }}
           if [ ${{ matrix.platform }} = windows-x64 ]; then
             PLZO_COMMIT=$(git rev-parse --short=7 HEAD) make cli-win64 FPC="fpc -Px86_64" MINGW64=gcc
+          else
+            PLZO_COMMIT=$(git rev-parse --short=7 HEAD) make cli-win32 FPC=fpc MINGW32=gcc
           fi
       - name: check
-        if: matrix.platform == 'windows-x64'
         run: |
-          build/plzo.exe selftest -q | grep "0 failures, digest 555F67FB"
-          sh scripts/release-check.sh build/plzo.exe > hash.txt; cat hash.txt
+          exe=build/plzo.exe; [ ${{ matrix.platform }} = windows-x64 ] || exe=build/plzo32.exe
+          $exe selftest -q | grep "0 failures, digest 555F67FB"
+          sh scripts/release-check.sh $exe > hash.txt; cat hash.txt
       - name: pack
         run: scripts/pack.sh ${{ matrix.platform }}
       - uses: actions/upload-artifact@v4
@@ -123,7 +124,6 @@ jobs:
           name: rel-${{ matrix.platform }}
           path: dist/*
       - uses: actions/upload-artifact@v4
-        if: matrix.platform == 'windows-x64'
         with:
           name: hash-${{ matrix.platform }}
           path: hash.txt

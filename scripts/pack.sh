@@ -4,14 +4,14 @@
 #   scripts/pack.sh PLATFORM     linux-x86_64 linux-x86 linux-arm64 macos-arm64
 #                                windows-x64 windows-x86
 #
-# plzo-V-PLATFORM          the command (64-bit platforms only)
+# plzo-V-PLATFORM          the command (not for linux-x86)
 # plzo-V-lib-PLATFORM      the C library, LZO's headers and the 7-Zip codec
 # plzo-V-zpaqstd-plugin-PLATFORM   the zpaq-std plugin, built
 # plzo-V-zpaqstd           its sources, which build alone (linux-x86_64 only)
 #
 # Build first: make (Windows: make build/libplzo.a), make 7z,
 # plugins/zpaqstd/build.sh (Windows: build.sh win), make cli (Windows:
-# make cli-win64).
+# make cli-win64, or cli-win32 for windows-x86).
 set -eu
 cd "$(dirname "$0")/.."
 P=${1:?usage: scripts/pack.sh PLATFORM}
@@ -32,13 +32,15 @@ pack() {  # $1 = a folder of $STAGE
 case $P in
   linux-x86_64|linux-arm64|macos-arm64) CLI=build/plzo ;;
   windows-x64) CLI=build/plzo.exe ;;
-  linux-x86|windows-x86) CLI= ;;
+  windows-x86) CLI=build/plzo32.exe ;;
+  linux-x86) CLI= ;;
   *) echo "unknown platform $P" >&2; exit 2 ;;
 esac
 
 if [ -n "$CLI" ]; then
   d=plzo-$V-$P; mkdir "$STAGE/$d"
-  cp "$CLI" README.md LICENSE doc/CLI.md "$STAGE/$d/"
+  case $P in windows-*) cp "$CLI" "$STAGE/$d/plzo.exe" ;; *) cp "$CLI" "$STAGE/$d/" ;; esac
+  cp README.md LICENSE doc/CLI.md "$STAGE/$d/"
   cp vendor/lz6/LICENSE "$STAGE/$d/LICENSE.lz6" 2>/dev/null || true
   pack "$d"
 fi
