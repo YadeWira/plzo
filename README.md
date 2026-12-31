@@ -82,7 +82,7 @@ Each part, since when, and how it is checked: [What plzo handles][wHandles].
 
 Download the archive for your platform from the [releases page][relLink]
 (`SHA256SUMS` beside it), or build it (below). The command comes for Linux
-(x86-64, arm64) and Windows (x64 and, after 0.3.0, 32-bit, XP included); the library
+(x86-64, arm64) and Windows (x64, and 32-bit, XP included); the library
 and the plugins also for 32-bit Linux.
 **macOS (Apple silicon) support is theoretical: untested.**
 Its build may be missing from a release. After installing:

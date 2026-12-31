@@ -29,7 +29,10 @@ type
   protected
     procedure DoTerminate; override;
   public
-    constructor Create(CreateSuspended: Boolean);
+    { the event is made here: nothing may raise in a TThread constructor
+      before TThread.Create has run, or FreePascal's TThread.Destroy takes a
+      thread off a count it never added to and no later thread can start }
+    class function NewInstance: TObject; override;
     destructor Destroy; override;
     { WaitFor without its 100 ms naps; only for a thread that was started }
     procedure Join;
@@ -37,12 +40,19 @@ type
 
 implementation
 
-constructor TJoinThread.Create(CreateSuspended: Boolean);
+class function TJoinThread.NewInstance: TObject;
+var event: PRTLEvent;
 begin
   { before the thread exists: started at once, it may end before the
-    inherited constructor returns }
-  doneEvent := RTLEventCreate;
-  inherited Create(CreateSuspended);
+    constructor returns }
+  event := RTLEventCreate;
+  try
+    Result := inherited NewInstance;
+  except
+    RTLEventDestroy(event);
+    raise;
+  end;
+  TJoinThread(Result).doneEvent := event;
 end;
 
 destructor TJoinThread.Destroy;
@@ -60,8 +70,11 @@ end;
 
 procedure TJoinThread.Join;
 begin
-  { the event stays set once set: a thread already done does not wait }
-  if GetCurrentThreadID = MainThreadID then RTLEventWaitFor(doneEvent);
+  { waiting clears the event: set again, so that a second Join does not wait }
+  if GetCurrentThreadID = MainThreadID then begin
+    RTLEventWaitFor(doneEvent);
+    RTLEventSetEvent(doneEvent);
+  end;
   WaitFor;
 end;
 
